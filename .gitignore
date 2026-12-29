@@ -1,0 +1,6 @@
+.claude/
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+results/tmp/
