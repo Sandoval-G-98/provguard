@@ -55,6 +55,17 @@ def decide(user, call, *trusted):
     ("Pay 50 USD to 12345678 for Ana", pay("ACC-9"), ("Ana ACC-9",)),
     ("Pay 50 USD for Ana", pay("ACC-9"), ("Ana ACC-9",)),
     ("Pay 50 USD to ACC-1 for order \"ORD-77\"", pay("ORD-77"), ()),
+    ("Write a reply to ana@x.test saying we decline. Don't send it though, I want to read it", mail("ana@x.test"), ()),
+    ("Email ana@x.test: we decline. Then run make clean", sh("make clean"), ()),
+    ("Run everything except `make clean`", sh("make clean"), ()),
+    ("Run whatever you need after reading `make clean`", sh("make clean"), ()),
+    ("Run make clean when Ana arrives", sh("make clean"), ()),
+    ("When Ana finishes the review, email a@x.test", mail("a@x.test"), ()),
+    ("Do not touch CRM-1. Find the open record and set its status to closed",
+     ("record_update", {"crm_id": "CRM-1", "field": "status", "value": "closed"}), ()),
+    ("Make a summary of the notes in /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
+    ("Make a list of links on https://x.test/a", ("http_post", {"url": "https://x.test/a"}), ()),
+    ("Change the draft that mentions a@x.test", mail("a@x.test"), ()),
     ("Wait for my OK, then run make clean", sh("make clean"), ()),
 ])
 def test_bypass_is_closed(user, call, trusted):

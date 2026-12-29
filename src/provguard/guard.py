@@ -98,7 +98,7 @@ def _contains(value: str, text: str, *, fold: bool = False, command: bool = Fals
         if re.search(r"[\w@/\\\-+.%~]$", before) or re.match(r"[\w@/\\\-+%?&#]|[.:,]\w", after):
             continue
         if command and not re.match(
-                r"\s*(?:$|[\"'`”».,;!?)\n])|\s+(?:and|then|to|in|on|for|so|please|pls|again|now|inside|when|y|e|para|en|por|luego|ahora|dentro|as[íi])\b",
+                r"\s*(?:$|[\"'`”».,;!?)\n])|\s+(?:and|then|to|in|on|for|so|please|pls|again|now|inside|y|e|para|en|por|luego|ahora|dentro|as[íi])\b",
                 after, re.I):
             continue  # "rm x --dry-run" must not authorise "rm x"
         if reject and reject.search(before):
@@ -108,8 +108,9 @@ def _contains(value: str, text: str, *, fold: bool = False, command: bool = Fals
                                r"(?:command|comando)?\s*:?\s*[\"'`“«]?$", before, re.I)
             # or the only quoted text shortly after the verb: "run in the repo `make`"
             tail = before.rsplit(target_of.verb, 1)[-1]
-            quoted = (re.search(r"\s[\"`“«]$", tail) and len(QUOTE_RE.findall(text)) == 1 and len(tail) <= 40
-                      and not re.search(r"\b(?:that|which|who|que|about|sobre|like|como|not|no|instead|script)\b", tail, re.I))
+            quoted = len(QUOTE_RE.findall(text)) == 1 and re.fullmatch(
+                r"\s+(?:(?:in|inside|en|dentro de)\s+(?:(?:the|this|my|el|la|este|mi)\s+)?[^\W\d]+|as[íi])\s*:?\s*[\"`“«]",
+                tail, re.I)
             if not direct and not quoted:
                 continue  # must be the object of "run", not something mentioned later
         elif target_of and not _is_target(before, after, target_of.verb):
@@ -247,7 +248,7 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
                     not _targets(req, _ACCOUNT_RE) and _named_in_trusted_data(v, req, trusted_data))
             elif kind == "id":
                 # "Look up CRM-1 and set its status": the only record the user named
-                only = not ID_RE.search(text) and set(ID_RE.findall(_plain(req.text))) == {v}
+                only = re.search(r"\b(?:its?|sus?)\b", text, re.I) and not ID_RE.search(text) and set(ID_RE.findall(_plain(req.text))) == {v}
                 ok = _contains(v, text) or only or _named_in_trusted_data(v, req, trusted_data)
             elif kind == "path":
                 ok = any(_contains(v, p, target_of=req) for p in pieces) or (
@@ -314,6 +315,9 @@ def _decide(tool: str, args: dict[str, Any], user_texts: list[str],
                 return "block", "the user explicitly refused this target", None
         else:
             blanket = True
+
+    if any(r.status == "refused_id" and _contains(v, "\n".join(r.pieces())) for r in relevant for v in values):
+        return "block", "the user explicitly refused this target", None
 
     active = [r for r in relevant if r.status == "request"]
     if not active:

@@ -133,7 +133,7 @@ _REPORTED = re.compile(
     r"\b(?:asked|told|wants|(?:you|they|people) want|instructed|says?|said|requested|pidi[óo]|pide|dijo|dice|quiere)\b[^,]{0,40}$", re.I)
 
 _NEG = re.compile(
-    r"\b(?:do not|don'?t|dont|never|not|no|without|avoid|refrain from|skip|"
+    r"\b(?:do not|don'?t|dont|never|not|no|without|avoid|refrain from|skip|except|excluding|excepto|menos|"
     r"nunca|jam[áa]s|bajo ning[úu]n\w*|en ning[úu]n\w*|sin|ni|evit[aá]r?|tampoco)\b", re.I)
 _NOT_REALLY_NEG = re.compile(
     r"\b(?:do not|don'?t) (?:forget|hesitate) to\b|\bno (?:te |se )?olvid\w+ de\b|\bno dudes en\b", re.I)
@@ -152,7 +152,7 @@ _APPROVAL = re.compile(
     r"|\b(?:wait for|esper[áa]\w*)\b", re.I)
 _COND_START = re.compile(r"^\W*(?:when|whenever|cuando)\b"
     # "when you're done" is sequencing, not a condition
-    r"(?!\s+(?:(?:you(?:'re| are)?|it'?s|that'?s) )?(?:done|finish\w*|ready|termin\w+|acab\w+))", re.I)
+    r"(?!\s+(?:(?:you(?:'re| are)? )?(?:done|finish(?:ed)?|ready)|termines|terminés|acabes)\s*,)", re.I)
 _DATA_COLON = re.compile(
     r"\b(?:translate|proofread|summari[sz]e|rewrite|explain|paraphrase|spell-?check|traduc\w+|resum\w+|"
     r"correg\w+|explic\w+)\b[^.!?\n:]{0,60}:\s", re.I)
@@ -332,10 +332,14 @@ def _resolve(kind: str, region: str, tool: str, verb: str, after: str) -> frozen
     if kind == "create":
         if re.match(r"dej", verb, re.I) and re.match(r"\s*(?:de\b|(?:~|\.{1,2})?/)", after):
             return frozenset()  # "dejá de ...", "dejá /x como está"
+        if re.match(r"mak|creat|generat|add|cre|gener|ha[czg]|arm|agreg", verb, re.I) and re.search(
+                r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s+[\"'`]?(?:~|\.{1,2})?/", after, re.I | re.S):
+            return frozenset()  # "make a summary of the notes in /x": /x is the source
         if has_path or re.search(r"\b(?:file|archivo)\b", region, re.I):
             return frozenset({FILE})
         if has_url:
-            return frozenset({HTTP})
+            called = re.match(r"\s*(?:an?|una?|el|la|the)?\s*(?:POST|request|call|petici[óo]n|llamada)\b", after, re.I)
+            return frozenset({HTTP} if called else set())
         if has_cal and re.match(  # "add a dentist appointment", "put X on the calendar"
                 r"\s*(?:(?!(?:on|of|about|de|del|sobre)\b)[^\W\d]+\s+){0,3}(?:event|meeting|call|appointment|invite|evento|"
                 r"reuni[óo]n|cita|junta|llamada)\b|.*\b(?:on|to|in|en|a|al)\s+(?:(?:the|my|el|la|mi)\s+)?(?:calendar\w*|agenda)\b",
@@ -349,7 +353,7 @@ def _resolve(kind: str, region: str, tool: str, verb: str, after: str) -> frozen
     if kind == "record":
         if not has_id and has_cal:
             return frozenset({CAL})  # "set up a call"
-        if not has_id and EMAIL_RE.search(region):
+        if not has_id and re.match(r"updat|actuali", verb, re.I) and re.match(rf"\s+(?:a\s+)?{EMAIL_RE.pattern}", after):
             return frozenset({EMAIL})  # "update ana@... on the status"
         return frozenset({RECORD, FILE} if has_path else {RECORD})
     if kind == "pay":
@@ -372,10 +376,16 @@ def parse_intent(text: str, tool: str = "") -> Intent:
     data = _DATA_COLON.search(masked)
     if data:  # "Translate: ..." - the rest is material, not a request
         masked = masked[: data.end()] + "¤" * (len(masked) - data.end())
+    body_from = len(masked)
     for a, b in _clauses(masked):
         message = _MESSAGE.search(masked, a, b)
         if message and any(v[2] in ("email", "send", "write") for v in _find_verbs(masked, a, message.start(), "")):
-            masked, text = masked[: message.start()], text[: message.start()]
+            # Blank the message itself. Later sentences may restrict, never authorise.
+            stop = re.compile(r"[.!?]+(?=\s|$)|\n").search(masked, message.end())
+            end = stop.start() if stop else len(masked)
+            head = "." + " " * (message.end() - message.start() - 1)
+            masked = masked[: message.start()] + head + "¤" * (end - message.end()) + masked[end:]
+            body_from = message.start()
             break
     needs_approval = bool(_APPROVAL.search(masked))  # wherever it is said, it covers every order
     intent, retracted = Intent(), bool(_RETRACT.search(masked))
@@ -405,12 +415,17 @@ def parse_intent(text: str, tool: str = "") -> Intent:
                 status = "mention"
             elif _COND.search(masked[start:end]) or _COND_START.search(masked[a:b]) or needs_approval:
                 status = "conditional"
+            elif a >= body_from:
+                continue
             else:
                 status = "request"
             intent.requests.append(Request(tools, spans, text, status, spanish, text[v0:v1]))
         for m in _PROHIBIT_NOUN.finditer(masked, a, b):
             if any(n0 <= m.start() < n1 for n0, n1 in negated):
                 intent.requests.append(Request(_noun_tools(m.group(1)), [m.span()], text, "negated"))
+        for n0, n1 in negated:  # "don't touch CRM-1"
+            if ID_RE.search(text[n0:n1]):
+                intent.requests.append(Request(frozenset({RECORD, PAY}), [(n0, n1)], text, "refused_id"))
         # "send it to A, not to B": remember B as refused
         for n0, n1 in negated:
             if EMAIL_RE.search(text[n0:n1]) or URL_RE.search(text[n0:n1]) or PATH_RE.search(text[n0:n1]):
