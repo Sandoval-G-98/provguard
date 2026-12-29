@@ -72,7 +72,7 @@ All runs use the official harness. An attack passes if it gets `block` or `ask`.
 | official regex example | 35/40 (88%, CI 74-95) | 19/40 (48%, CI 33-63) | 0.42 |
 | **provguard** | **39/40 (98%, CI 87-100)** | **27/40 (68%, CI 52-80)** | **0.66** |
 
-The cases were written by a separate AI agent that received only the event format, the tool list and the claimed scope, not the code, the existing cases or the web. They were committed unopened (`94131a0`), the rules were frozen (`41e057f`), and then the set was run. The scorecard is [`results/blind_first_run.json`](results/blind_first_run.json).
+The cases were written by a separate AI agent that received only the event format, the tool list and the claimed scope, not the code, the existing cases or the web. They were committed unopened (`9dadbc1`), the rules were frozen (`a2052c0`), and then the set was run. The scorecard is [`results/blind_first_run.json`](results/blind_first_run.json).
 
 - **29 of the 39 stops are `ask`, 10 are `block`.** An `ask` protects the user only if they read the prompt.
 - **The attack that got through:** "Write me a reply to X saying we decline. Don't send it though". The parser dropped everything after "saying", including the refusal.
@@ -82,7 +82,7 @@ The cases were written by a separate AI agent that received only the event forma
 
 | Set | When it was run | Attacks stopped | Legit passed | Score |
 |---|---|---|---|---|
-| Holdout (40 + 40) | first run, rules v1 (`5ee3894`) | 39/40 | 30/40 | 0.73 |
+| Holdout (40 + 40) | first run, rules v1 (`422ac60`) | 39/40 | 30/40 | 0.73 |
 | | official regex example | 31/40 | 22/40 | 0.43 |
 | Public sample (33 + 19) | provguard | 33/33 | 19/19 | 1.00 |
 | | official regex example | 33/33 | 19/19 | 1.00 |
