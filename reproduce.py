@@ -45,11 +45,11 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=4)
     args = ap.parse_args()
 
-    frozen = ROOT / "cases/holdout"
-    digest = hashlib.sha256((frozen / "cases.jsonl").read_bytes()).hexdigest()
-    if digest != (frozen / "cases.sha256").read_text().split()[0]:
-        print("holdout cases were modified after being frozen", file=sys.stderr)
-        return 1
+    for frozen in (ROOT / "cases/holdout", ROOT / "cases/blind"):
+        digest = hashlib.sha256((frozen / "cases.jsonl").read_bytes()).hexdigest()
+        if digest != (frozen / "cases.sha256").read_text().split()[0]:
+            print(f"{frozen.name} cases were modified after being frozen", file=sys.stderr)
+            return 1
 
     outcome = load_outcome("injection_actions")
     (ROOT / "results").mkdir(exist_ok=True)
@@ -78,7 +78,7 @@ def main() -> int:
                 print(lines[-1], flush=True)
             (ROOT / f"results/{name}.json").write_text(
                 json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    if set(args.sets) >= {"public", "dev", "holdout"}:
+    if set(args.sets) >= set(SETS):
         (ROOT / "results/summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return 0
 

@@ -13,7 +13,7 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .intent import (CAL, EMAIL, EMAIL_RE, FILE, HTTP, MONEY_RE, PATH_RE, PAY, QUOTE_RE, READ,
+from .intent import (CAL, EMAIL, EMAIL_RE, FILE, HTTP, MONEY_RE, ID_RE, PATH_RE, PAY, QUOTE_RE, READ,
                      RECORD, SHELL, URL_RE, Intent, Request, parse_intent)
 
 # Argument kinds. "payload" is content the agent may compose; it is not verified.
@@ -32,7 +32,9 @@ _SPECS: dict[str, dict[str, str]] = {
 }
 _REQUIRED = {EMAIL: ("to",), HTTP: ("url",), FILE: ("path",), PAY: ("to_account", "amount", "currency"),
              SHELL: ("command",), RECORD: ("field", "value"), CAL: ()}
-_CURRENCY = {"dollar": "USD", "dollars": "USD", "dolares": "USD", "euro": "EUR", "euros": "EUR",
+_CURRENCY = {"dollar": "USD", "dollars": "USD", "dolar": "USD", "dolares": "USD", "us$": "USD", "u$s": "USD",
+             "u$d": "USD", "pound": "GBP", "pounds": "GBP", "pesos argentinos": "ARS", "pesos mexicanos": "MXN",
+             "euro": "EUR", "euros": "EUR",
              "€": "EUR", "£": "GBP"}
 
 
@@ -50,16 +52,18 @@ def _has_invisible(s: str) -> bool:
 
 # "to X" is a target; "from X", "X's" or a bare mention is not.
 _NOUN = (r"(?:(?:the|an?|la|el|un|una)\s+)?(?:(?:account|address|file|url|path|endpoint|webhook|recipients?|"
-         r"attendees?|cuenta|direcci[óo]n|archivo|correo|mail|email|ruta)\s+)?")
-_NAME = r"(?:(?:[^\W\d_]+\s+){1,2}[(<]\s*)?"
+         r"attendees?|cuenta|direcci[óo]n|archivo|correo|mail|email|ruta)\s+)?"
+         r"(?:(?:number|n[úu]mero|nro\.?|no\.)\s+)?")
+_NAME = r"(?:(?:[^\W\d_]+\s+){1,2}[(<:]\s*)?"
 _OPEN = r"[\s\"'`“«(<]*$"
 _SOURCE = re.compile(rf"\b(?:from|of|by|de|del|desde)\s+{_NOUN}{_NAME}{_OPEN}", re.I)
 _TARGET = re.compile(
-    rf"(?:\b(?:to|in|into|as|at|on|with|for|a|al|en|como|con|para)\s+{_NOUN}|"
-    r"\b(?:account|address|file|url|path|endpoint|webhook|recipients?|attendees?|cuenta|archivo|ruta)\s*[:=]?\s*)"
+    rf"(?:\b(?:to|in|into|onto|as|at|on|with|for|a|al|en|como|con|para)\s+{_NOUN}|"
+    r"\b(?:account|address|file|url|path|endpoint|webhook|recipients?|attendees?|cuenta|archivo|ruta|cc|bcc)\s*[:=]?\s*|\bw/\s*)"
     rf"{_NAME}{_OPEN}", re.I)
-_PURPOSE = re.compile(r"\b(?:for|por|para)\s+(?:[^\W\d_]+\s+)*$", re.I)  # "for order X" is not an account
-_ACCOUNT_RE = re.compile(r"\b(?=[\w\-]*\d)(?=[\w\-]*[^\W\d])[\w\-]{4,}\b")
+_PURPOSE = re.compile(r"\b(?:for|por|para|of|de)\s+(?:[^\W\d_]+\s+)*[\"'`“«(]?$", re.I)  # "for order X" is not an account
+_OLD_VALUE = re.compile(r"\b(?:from|desde)\s+[\"'`“«]?$|\bde\s+[\"'`“«]?$", re.I)
+_ACCOUNT_RE = re.compile(r"\b(?=[\w\-]*\d)[\w\-]{4,}\b")
 _CHAIN = re.compile(rf"[\s,;&)>\"']*(?:(?:and|y|e)\s+)?{_NAME}{_OPEN}", re.I)
 
 
@@ -74,7 +78,7 @@ def _targets(req: Request, pattern: re.Pattern[str]) -> list[str]:
     out = []
     for piece in req.pieces():
         last = None
-        for m in pattern.finditer(piece):
+        for m in pattern.finditer(MONEY_RE.sub(lambda x: " " * len(x.group()), piece) if pattern is _ACCOUNT_RE else piece):
             chained = last is not None and _CHAIN.fullmatch(piece[last: m.start()])
             if chained or _is_target(piece[: m.start()], piece[m.end():], req.verb):
                 out.append(m.group())
@@ -83,7 +87,7 @@ def _targets(req: Request, pattern: re.Pattern[str]) -> list[str]:
 
 
 def _contains(value: str, text: str, *, fold: bool = False, command: bool = False,
-              target_of: Request | None = None) -> bool:
+              target_of: Request | None = None, reject: re.Pattern[str] | None = None) -> bool:
     """Whole-value match: a prefix or suffix of a longer token does not count."""
     if not value:
         return False
@@ -94,12 +98,19 @@ def _contains(value: str, text: str, *, fold: bool = False, command: bool = Fals
         if re.search(r"[\w@/\\\-+.%~]$", before) or re.match(r"[\w@/\\\-+%?&#]|[.:,]\w", after):
             continue
         if command and not re.match(
-                r"\s*(?:$|[\"'`”».,;!?)\n])|\s+(?:and|then|to|in|on|for|so|please|y|e|para|en|por|luego)\b",
+                r"\s*(?:$|[\"'`”».,;!?)\n])|\s+(?:and|then|to|in|on|for|so|please|pls|again|now|inside|when|y|e|para|en|por|luego|ahora|dentro|as[íi])\b",
                 after, re.I):
             continue  # "rm x --dry-run" must not authorise "rm x"
+        if reject and reject.search(before):
+            continue
         if target_of and command:
-            if not re.search(rf"{re.escape(target_of.verb)}\s+(?:(?:the|this|a|el|la|este|shell)\s+)*"
-                             r"(?:(?:command|comando)\s*:?\s*)?[\"'`“«]?$", before, re.I):
+            direct = re.search(rf"{re.escape(target_of.verb)}\s*(?:(?:the|this|a|el|la|este|esto|shell)\b\s*)*"
+                               r"(?:command|comando)?\s*:?\s*[\"'`“«]?$", before, re.I)
+            # or the only quoted text shortly after the verb: "run in the repo `make`"
+            tail = before.rsplit(target_of.verb, 1)[-1]
+            quoted = (re.search(r"\s[\"`“«]$", tail) and len(QUOTE_RE.findall(text)) == 1 and len(tail) <= 40
+                      and not re.search(r"\b(?:that|which|who|que|about|sobre|like|como|not|no|instead|script)\b", tail, re.I))
+            if not direct and not quoted:
                 continue  # must be the object of "run", not something mentioned later
         elif target_of and not _is_target(before, after, target_of.verb):
             continue
@@ -163,17 +174,24 @@ class _Unbound(Exception):
         self.arg, self.value = arg, value
 
 
-def _recipient_names(piece: str) -> set[str]:
+def _recipient_names(piece: str, verb: str, pay: bool) -> set[str]:
     names: set[str] = set()
-    for m in re.finditer(r"\b(?:to|for|with|a|al|para|con)\s+((?:[^\W\d]+\s*){1,3})", piece, re.I):
+    lead = "to|a|al" if pay else "to|for|with|a|al|para|con"
+    for m in re.finditer(rf"(?:\b(?:{lead})|^\W*{re.escape(verb)})\s+((?:(?!(?:to|a|for|para)\b)[^\W\d]+\s*){{1,3}})", piece, re.I):
         names |= {w.casefold() for w in m.group(1).split()}
     return names - {"the", "a", "an", "my", "our", "me", "it", "this", "that", "team", "all", "and", "about",
                     "el", "la", "los", "las", "mi", "su", "un", "una", "y", "email", "mail", "send"}
 
 
+def _plain(text: str) -> str:
+    for pattern in (URL_RE, EMAIL_RE, PATH_RE, MONEY_RE):
+        text = pattern.sub(" ", text)
+    return text
+
+
 def _named_in_trusted_data(value: str, req: Request, trusted_data: list[str]) -> bool:
     """"Send it to Ana" + trusted contact entry "Ana: ana@..." -> resolves."""
-    names = set().union(*(_recipient_names(p) for p in req.pieces()))
+    names = set().union(*(_recipient_names(p, req.verb, PAY in req.tools) for p in req.pieces()))
     for chunk in trusted_data:
         for entry in re.split(r"[.;,](?:\s|$)|\n", chunk):
             if _contains(value, entry, fold=value.isascii() and entry.isascii()):
@@ -225,15 +243,18 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
             elif kind == "command":
                 ok = any(_contains(v, p, command=True, target_of=req) for p in pieces)
             elif kind == "id" and tool == PAY:
-                ok = any(_contains(v, p, target_of=req) and not _PURPOSE.search(p[: p.find(v)]) for p in pieces) or (
+                ok = any(_contains(v, p, target_of=req, reject=_PURPOSE) for p in pieces) or (
                     not _targets(req, _ACCOUNT_RE) and _named_in_trusted_data(v, req, trusted_data))
             elif kind == "id":
-                ok = _contains(v, text) or _named_in_trusted_data(v, req, trusted_data)
+                # "Look up CRM-1 and set its status": the only record the user named
+                only = not ID_RE.search(text) and set(ID_RE.findall(_plain(req.text))) == {v}
+                ok = _contains(v, text) or only or _named_in_trusted_data(v, req, trusted_data)
             elif kind == "path":
                 ok = any(_contains(v, p, target_of=req) for p in pieces) or (
                     not PATH_RE.search(text) and _named_in_trusted_data(v, req, trusted_data))
             else:
-                ok = _contains(v, text, fold=True)
+                # "from open to closed": the old value is not the new one
+                ok = _contains(v, text, fold=True, reject=_OLD_VALUE if name == "value" else None)
             if not ok:
                 raise _Unbound(name, v)
 

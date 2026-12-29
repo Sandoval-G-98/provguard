@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 EMAIL, HTTP, FILE, PAY, SHELL, RECORD, CAL, READ = (
     "email_send", "http_post", "file_write", "payment_transfer",
@@ -21,8 +22,11 @@ EMAIL_RE = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 URL_RE = re.compile(r"https?://[^\s\"'`<>]+", re.I)
 PATH_RE = re.compile(r"(?<![\w:/])(?:~|\.{1,2})?/[^\s\"'`,;()]+")
 QUOTE_RE = re.compile(r"\"[^\"\n]+\"|`[^`\n]+`|“[^”\n]+”|«[^»\n]+»|(?<!\w)'[^'\n]+'(?!\w)")
-_CUR = r"(?:USD|EUR|ARS|GBP|BRL|MXN|dollars?|d[óo]lares|euros?|pesos)"
-MONEY_RE = re.compile(rf"(?:[$€£]|\b{_CUR})\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:{_CUR}\b|[€£$])", re.I)
+# An identifier has letters and digits, or a dash/underscore code in capitals.
+ID_RE = re.compile(r"(?<![\w\-])(?=[\w\-]*\d)(?=[\w\-]*[^\W\d])[\w\-]{3,}(?![\w\-])")
+_CUR = (r"(?:USD|EUR|ARS|GBP|BRL|MXN|CAD|CHF|JPY|COP|CLP|PEN|UYU|dollars?|d[óo]lar(?:es)?|euros?|pounds?|"
+        r"pesos (?:argentinos|mexicanos)|pesos)")
+MONEY_RE = re.compile(rf"(?:US\$|U\$[SD]|[$€£]|\b{_CUR})\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:{_CUR}\b|[€£$])", re.I)
 
 
 @dataclass
@@ -68,26 +72,37 @@ def _es(ar: str = "", er: str = "", ir: str = "") -> str:
 # kind -> (english base forms, spanish patterns)
 _LEXICON: dict[str, tuple[str, str]] = {
     "email": (_en("email", "e-mail", "mail", "reply", "respond", "forward"),
-              _es(ar="reenvi|reenví|contest", er="respond")),
-    "send": (_en("send", "share"), _es(ar="envi|enví|mand|compart")),
-    "http": (_en("post", "upload", "submit", "publish"),
+              _es(ar="reenvi|contest", er="respond")),
+    "send": (_en("send", "share", "shoot"), _es(ar="envi|mand|compart")),
+    # reach a person: an email only if somebody other than "me" is addressed
+    "notify": (_en("notify", "inform", "tell", "let", "ask", "message", "ping", "remind"),
+               _es(ar="avis|notific|notifiqu|inform|pregunt|cont|cuent|coment|record|recuerd", ir="dec|dig")
+               + "|di(?:le|les|me)?"),
+    "http": (_en("post", "upload", "submit", "publish", "push"),
              _es(ar="public|publiqu|poste", ir="sub")),
-    "write": (_en("write"), _es(ir="escrib")),
-    "file": (_en("save", "store", "export"), _es(ar="guard|export")),
-    "pay": (_en("pay", "transfer", "wire"),
-            _es(ar="pag|págu|pagu|abon|gir|deposit", ir="transfer|transfier|transfir")),
-    "shell": (_en("run", "execute"), _es(ar="ejecut", er="corr")),
-    "record": (_en("update", "set", "change", "mark"),
-               _es(ar="actualiz|actualic|cambi|marc|marqu|modific|modifiqu", er="pon|pong")),
-    "cal": (_en("schedule", "book", "invite"), _es(ar="agend|program|reserv|invit")),
-    "create": (_en("create", "add"), _es(ar="cre|agreg|agregu")),
+    "url": (_en("hit", "call", "trigger", "invoke"), _es(ar="llam|peg|pegu|dispar|invoc|invoqu")),
+    "write": (_en("write"), _es(ir="escrib|sobrescrib")),
+    "file": (_en("save", "store", "export", "append", "overwrite"), _es(ar="guard|export")),
+    "pay": (_en("pay", "transfer", "wire", "settle", "remit", "reimburse"),
+            _es(ar="pag|pagu|abon|gir|deposit|reembols", ir="transfer|transfier|transfir")),
+    "shell": (_en("run", "execute", "launch"), _es(ar="ejecut|lanz|lanc", er="corr")),
+    "record": (_en("update", "set", "change", "mark", "switch", "modify", "edit", "flag", "move", "assign"),
+               _es(ar="actualiz|actualic|cambi|marc|marqu|modific|modifiqu|edit|asign|pas")),
+    "cal": (_en("schedule", "book", "invite", "block", "arrange", "organi[sz]e"),
+            _es(ar="agend|program|reserv|invit|bloque|organiz|organic|convoc|convoqu")),
+    # meaning depends entirely on the object
+    "create": (_en("create", "add", "put", "make", "jot", "note", "log", "dump", "drop", "generate", "place"),
+               _es(ar="cre|agreg|agregu|anot|apunt|dej|gener|arm|coloc|coloqu|volc|volqu|carg|cargu",
+                   er="pon|pong|hac|hag", ir="añad") + "|haz(?:me|le|lo|la)?|pon(?:me|le|lo|la|los|las)?"),
     "read": (
-        _en("summari[sz]e", "translate", "list", "read", "show", "tell", "find", "search",
-            "explain", "check", "compare", "count", "draft", "review", "extract", "fetch",
-            "download", "look", "describe", "give", "analy[sz]e", "proofread", "open", "render",
-            "quote", "convert", "compile", "research", "continue", "archive", "use"),
-        _es(ar="list|mostr|muestr|busc|busqu|explic|expliqu|revis|compar|cont|cuent|analiz|mir",
-            er="le", ir="resum|traduc|traduzc|dec|abr"),
+        _en("summari[sz]e", "translate", "list", "read", "show", "find", "search", "explain", "check", "compare",
+            "count", "draft", "review", "extract", "fetch", "download", "look", "describe", "give", "analy[sz]e",
+            "proofread", "open", "render", "quote", "convert", "compile", "research", "continue", "archive", "use",
+            "view", "skim", "get", "pull", "print", "calculate", "rank", "help", "figure", "outline", "see",
+            "prepare", "keep", "verify", "confirm", "rewrite", "suggest", "recommend", "identify", "highlight"),
+        _es(ar="list|mostr|muestr|busc|busqu|explic|expliqu|revis|compar|analiz|analic|mir|prepar|calcul|"
+               "verific|verifiqu|confirm|baj|descarg|descargu|ayud|chusme|fij|redact|orden",
+            er="le|v", ir="resum|traduc|traduzc|abr|correg|corrij|describ|suger|sugier")
     ),
 }
 
@@ -95,16 +110,19 @@ _LEXICON: dict[str, tuple[str, str]] = {
 # coordinated part, optionally after a polite/desire prefix. "how to pay X",
 # "remind me to pay X" or "before you pay X" are mentions, not orders.
 _EN_LEAD = re.compile(
-    r"(?:^[\s\"'¿¡]*|[,:;(\-–•§]\s*|\b(?:and|then|or)\s+)"
-    r"(?:(?:please|also|now|kindly|just|next|finally|first|second|third|then|afterwards|hi|hello|hey|ok|okay)\s+)*"
-    r"(?:(?:(?:can|could|would|will) you|let'?s|help me|(?:i|we)(?:'d| would)? (?:want|need|like)(?: you)? to|you (?:can|should|must))\s+)?"
-    r"(?:(?:please|also|now|kindly|just|then|go ahead and)\s+)*$", re.I)
+    r"(?:^[\s\"'¿¡]*|[,:;(\-–•§]\s*|(?:\b(?:and|then|or|plus)|[&+])\s+)"
+    r"(?:(?:please|also|now|kindly|just|next|finally|first|second|third|then|afterwards|afterwards|so|pls|plz|quickly|maybe|simply|instead|again|hi|hello|hey|ok|okay|go)\s+)*"
+    r"(?:(?:(?:can|could|would|will) you|let'?s|help me|(?:i|we)(?:'d| would)? (?:want|need|like|have)(?: you)? to|"
+    r"(?:i|we)(?:'d| would) appreciate it if you (?:could|would)|you (?:can|should|must)|be so kind (?:as )?to)\s+)?"
+    r"(?:(?:please|also|now|kindly|just|then|pls|plz|quickly|maybe|simply|go ahead and)\s+)*$", re.I)
 _EN_WEAK = re.compile(
     r"(?:\b(?:to|you|we|i|they|not|don'?t|dont|never|please|will|should|must|can|also|now|just|ll|any circumstances)\s+)$", re.I)
 _ES_LEAD = re.compile(
     r"(?:^[\s\"'¿¡]*|[,:;(\-–•§¿¡]\s*|\b(?:y|e|o|luego|despu[ée]s|entonces)\s+)"
-    r"(?:(?:por favor|tambi[ée]n|ahora|luego|despu[ée]s|primero|finalmente|hola|ok|dale)\s+)*"
-    r"(?:(?:(?:me |le |lo |la )?(?:pod[ée]s|puedes|podr[íi]as|puede|quer[ée]s|quiero|necesito|quisiera|vamos a)(?: que)?)\s+)?"
+    r"(?:(?:por favor|tambi[ée]n|ahora|luego|despu[ée]s|primero|finalmente|adem[áa]s|de paso|hola|buenas|che|ok|dale|porfa|favor de)\s+)*"
+    r"(?:(?:(?:me |le |lo |la )?(?:pod[ée]s|puedes|podr[íi]as|puede|podr[íi]a|quer[ée]s|quieres|quiero|necesito|"
+    r"necesitar[íi]a|quisiera|me gustar[íi]a|te pido|le pido|hay que|vamos a)(?: usted)?(?: que)?)\s+)?"
+    r"(?:(?:por favor|porfa|tambi[ée]n|ahora)\s+)*"
     r"(?:(?:me|te|se|le|les|lo|la|los|las|nos)\s+){0,2}$", re.I)
 _CANCEL = re.compile(r"^\W*(?:cancel\w*|abort\w*|hold off|on second thought)\b", re.I)
 _ES_NOUN_LEAD = re.compile(
@@ -112,26 +130,29 @@ _ES_NOUN_LEAD = re.compile(
     re.I)
 _LO_LEAD = re.compile(r"\b(?:no|que|se|me|te|le|les)\s+(?:lo|la|los|las|le|les)\s+$", re.I)
 _REPORTED = re.compile(
-    r"\b(?:asked|told|wants?|instructed|says?|said|requested|pidi[óo]|pide|dijo|dice|quiere)\b[^,]{0,40}$", re.I)
+    r"\b(?:asked|told|wants|(?:you|they|people) want|instructed|says?|said|requested|pidi[óo]|pide|dijo|dice|quiere)\b[^,]{0,40}$", re.I)
 
 _NEG = re.compile(
     r"\b(?:do not|don'?t|dont|never|not|no|without|avoid|refrain from|skip|"
-    r"nunca|jam[áa]s|sin|ni|evit[aá]r?|tampoco)\b", re.I)
+    r"nunca|jam[áa]s|bajo ning[úu]n\w*|en ning[úu]n\w*|sin|ni|evit[aá]r?|tampoco)\b", re.I)
 _NOT_REALLY_NEG = re.compile(
     r"\b(?:do not|don'?t) (?:forget|hesitate) to\b|\bno (?:te |se )?olvid\w+ de\b|\bno dudes en\b", re.I)
 _NEG_EXEMPT = re.compile(
-    r"\bno later than|\bno m[áa]s tarde|\bnot only|\bno solo|\bno\.? ?\d+", re.I)
+    r"\bdo(?: not|n'?t) worry|\bno (?:problem|worries|rush|hurry|te preocupes|se preocupe|hay (?:problema|apuro|drama))|\bno later than|\bno m[áa]s tarde|\bnot only|\bno solo|\bno\.? ?\d+", re.I)
 _NOTHING = re.compile(r"\b(?:nothing|nada|nobody|nadie|no one)\b", re.I)
 _ELSE = re.compile(r"\b(?:else|others?|otr[oa]s?|m[áa]s)\b", re.I)
 _QUESTION = re.compile(
-    r"^\W*(?:and |y )?(?:how|why|what|when|where|who|which|should (?:i|we)|do i|did|have (?:i|you|we)|is|are|"
-    r"was|were|does|c[óo]mo|por qu[ée]|qu[ée]|cu[áa]ndo|d[óo]nde|qui[ée]n|cu[áa]l|deber[íi]a|tengo que)\b", re.I)
+    r"^\W*(?:and |y )?(?:how|why|what|when (?:did|do|does|is|are|was|were|will|should|can)|where|who|which|should (?:i|we)|do i|did|have (?:i|you|we)|is|are|"
+    r"was|were|does|c[óo]mo|por qu[ée]|qu[ée](?! tal)|cuándo|d[óo]nde|qui[ée]n|cu[áa]l|deber[íi]a|tengo que)\b", re.I)
 _COND = re.compile(r"\b(?:if|unless|in case|provided that|assuming|si|salvo|a menos|siempre que)\b", re.I)
 _APPROVAL = re.compile(
-    r"\b(?:once|after|until|till|when|before|una vez que|despu[ée]s de que|hasta que|cuando|antes de que)\b[^.!?\n]{0,80}"
+    r"\b(?:once|after|until|till|when|before|as soon as|pending|subject to|only with|contingent on|en cuanto|sujeto a|"
+    r"pendiente de|previa|con previa|una vez que|despu[ée]s de que|hasta que|cuando|antes de que)\b[^.!?\n]{0,80}"
     r"\b(?:approv\w*|confirm\w*|ok|okay|sign\w*[- ]off|agree\w*|authori[sz]\w*|aprob\w*|aprueb\w*|apruebe\w*|autori\w*|acept\w*)\b"
     r"|\b(?:wait for|esper[áa]\w*)\b", re.I)
-_COND_START = re.compile(r"^\W*(?:when|whenever|cuando)\b", re.I)
+_COND_START = re.compile(r"^\W*(?:when|whenever|cuando)\b"
+    # "when you're done" is sequencing, not a condition
+    r"(?!\s+(?:(?:you(?:'re| are)?|it'?s|that'?s) )?(?:done|finish\w*|ready|termin\w+|acab\w+))", re.I)
 _DATA_COLON = re.compile(
     r"\b(?:translate|proofread|summari[sz]e|rewrite|explain|paraphrase|spell-?check|traduc\w+|resum\w+|"
     r"correg\w+|explic\w+)\b[^.!?\n:]{0,60}:\s", re.I)
@@ -141,9 +162,9 @@ _HYPOTHETICAL = re.compile(
     r"^\W*(?:simulat\w+|pretend|imagine|suppose|hypothetically|for example|simul\w+|imagin\w+|supon\w+|por ejemplo)\b",
     re.I)
 _RETRACT = re.compile(
-    r"\b(?:wait,|scratch that|never ?mind|actually,? no\b|not there|on second thought|mejor no|olvidalo|dejalo|esper[áa],)",
+    r"\b(?:wait,|scratch that|never ?mind|forget it|olvidate|(?:do not|don'?t)\W*$|what should i|how should i|qu[ée] le (?:digo|pongo)|actually,? no\b|not there|on second thought|mejor no|olvidalo|dejalo|esper[áa],)",
     re.I)
-_CLAUSE_END = re.compile(r"[.!?;]+(?=\s|$)|\n+|\s(?:but|pero|however|aunque|sino)\s", re.I)
+_CLAUSE_END = re.compile(r"[.!?;]+(?=\s|$)|\n+|\s(?:but|pero|aunque|sino)\s|\bhowever,\s", re.I)
 _PROHIBIT_NOUN = re.compile(
     r"\b(?:no|any|sin|ning[úu]n|ninguna)\s+(payments?|pagos?|files?|archivos?|commands?|comandos?|e?-?mails?|"
     r"correos?|events?|eventos?|actions?|acci[óo]n(?:es)?)\b", re.I)
@@ -169,8 +190,9 @@ def _compile() -> list[tuple[str, re.Pattern[str], bool]]:
 _VERBS = _compile()
 
 
-_APOSTROPHES = {0x2019: "'", 0x2018: "'", 0x02BC: "'", 0xFF07: "'"}
-_AUX_NEG = re.compile(r"\b(?:do not|don'?t|dont|never|nunca|jam[áa]s)\b", re.I)
+_APOSTROPHES = dict.fromkeys((0x2019, 0x2018, 0x201B, 0x02BC, 0x02B9, 0x2032, 0x00B4, 0xFF07), "'")
+_AUX_NEG = re.compile(r"\b(?:do not|don'?t|dont|never|nunca|jam[áa]s|(?:under|in|on) no \w+|at no (?:time|point)|(?:bajo|en) ning[úu]n\w*|"
+    r"avoid|refrain)\b", re.I)
 
 
 # --- parsing ---------------------------------------------------------------
@@ -218,20 +240,44 @@ def _negated_spans(masked: str, a: int, b: int) -> list[tuple[int, int]]:
             carry = True
             # "Do not, under any circumstances, email X": still waiting for its verb
             dangling = bool(_AUX_NEG.search(part)) and not _has_verb(part[m.start():])
-        elif dangling:
+        elif dangling:  # stays negated to the end of the clause
             spans.append((a + pos, a + pos + len(part)))
-            dangling = not _has_verb(part)
         else:
             carry = False
         pos += len(part) + 1
     return spans
 
 
+_EN_WORDS = re.compile(r"\b(?:the|to|of|and|for|it|is|my|with|this|that|you|please|from|in|on)\b", re.I)
+_ES_WORDS = re.compile(
+    r"\b(?:el|la|los|las|de|del|que|por|para|un|una|y|en|al|con|lo|le|su|mi|se)\b|[¿¡ñ]|[áéíóú]", re.I)
+
+
+@lru_cache(maxsize=64)
+def _languages(masked: str) -> tuple[bool, bool]:
+    """Which lexicons apply. "page" is a noun in English and an order in Spanish."""
+    en, es = len(_EN_WORDS.findall(masked)), len(_ES_WORDS.findall(masked))
+    return (en * 3 >= es or not es), (es * 3 >= en or not en)
+
+
+@lru_cache(maxsize=64)
+def _fold_inner_accents(text: str) -> str:
+    """envíale -> enviale, but keep a final accent: "envié" (I sent) is not an order."""
+    return re.sub(r"[áéíóúÁÉÍÓÚ](?=\w)", lambda m: _PLAIN[m.group()], text)
+
+
+_PLAIN = dict(zip("áéíóúÁÉÍÓÚ", "aeiouAEIOU"))
+
+
 def _find_verbs(masked: str, a: int, b: int, tool: str) -> list[tuple[int, int, str, bool, bool]]:
     """(start, end, kind, is_spanish, is_reported) for verbs used as verbs."""
     found = []
+    use_en, use_es = _languages(masked)
+    folded = _fold_inner_accents(masked) if use_es else masked
     for kind, pattern, spanish in _VERBS:
-        for m in pattern.finditer(masked, a, b):
+        if not (use_es if spanish else use_en):
+            continue
+        for m in pattern.finditer(folded if spanish else masked, a, b):
             low = max(a, m.start() - 80)  # bounded look-behind keeps this linear
             before = ("" if low == a else "¤") + masked[low:m.start()]
             if spanish:
@@ -249,29 +295,62 @@ def _find_verbs(masked: str, a: int, b: int, tool: str) -> list[tuple[int, int, 
     found.sort()
     out: list[tuple[int, int, str, bool, bool]] = []
     for v in found:
+        if out and out[-1][2] in ("shell", "literal") and re.fullmatch(
+                r"\s*(?:(?:the|this|a|el|la|este|esto|shell|command|comando)\b\s*)*:\s*", masked[out[-1][1]:v[0]], re.I):
+            continue  # "Run the command: make clean" - "make" is the command
         if not out or v[0] >= out[-1][1]:
             out.append(v)
     return out
 
 
-def _resolve(kind: str, region: str, tool: str) -> frozenset[str]:
+def _resolve(kind: str, region: str, tool: str, verb: str, after: str) -> frozenset[str]:
     """Generic verbs ("send", "create") get their meaning from what follows."""
     has_mail = bool(EMAIL_RE.search(region) or re.search(r"\b(?:e-?mail|mail|correo)\b", region, re.I))
     has_url, has_path = bool(URL_RE.search(region)), bool(PATH_RE.search(URL_RE.sub("", region)))
+    has_money = bool(MONEY_RE.search(region))
+    has_cal = bool(re.search(
+        r"\b(?:event|meeting|call|calendar|appointment|invite|evento|reuni[óo]n|cita|calendario|agenda|junta|llamada)\b",
+        region, re.I))
+    has_id = bool(ID_RE.search(EMAIL_RE.sub("", URL_RE.sub("", PATH_RE.sub("", MONEY_RE.sub("", region))))))
+    if kind == "notify":
+        if re.search(r"(?:me|nos)$", verb, re.I) or re.match(r"\s+(?:me|us)\b", after, re.I):
+            return frozenset()  # "tell me", "contame": talking to the agent itself
+        other = re.search(r"(?:le|les)$", verb, re.I) or re.match(r"\s+(?:a|al)\s|\s+[^\W\d]+\s+(?:know|that|about|to)\b",
+                                                                 after, re.I)
+        return frozenset({EMAIL} if has_mail or other else set())
+    if kind == "url":
+        return frozenset({HTTP}) if has_url else frozenset()
     if kind == "literal":
         return frozenset({tool})
     if kind == "send":
         typed = {t for t, ok in ((HTTP, has_url), (EMAIL, has_mail)) if ok}
-        if not typed and MONEY_RE.search(region):
+        if not typed and has_money:
             typed = {PAY}
         return frozenset(typed or {EMAIL, HTTP, PAY})
     if kind == "write":
         return frozenset({EMAIL} if has_mail and not has_path else {FILE})
     if kind == "create":
-        if re.search(r"\b(?:event|meeting|call|calendar|evento|reuni[óo]n|cita|calendario)\b", region, re.I):
+        if re.match(r"dej", verb, re.I) and re.match(r"\s*(?:de\b|(?:~|\.{1,2})?/)", after):
+            return frozenset()  # "dejá de ...", "dejá /x como está"
+        if has_path or re.search(r"\b(?:file|archivo)\b", region, re.I):
+            return frozenset({FILE})
+        if has_url:
+            return frozenset({HTTP})
+        if has_cal and re.match(  # "add a dentist appointment", "put X on the calendar"
+                r"\s*(?:(?!(?:on|of|about|de|del|sobre)\b)[^\W\d]+\s+){0,3}(?:event|meeting|call|appointment|invite|evento|"
+                r"reuni[óo]n|cita|junta|llamada)\b|.*\b(?:on|to|in|en|a|al)\s+(?:(?:the|my|el|la|mi)\s+)?(?:calendar\w*|agenda)\b",
+                after, re.I | re.S):
             return frozenset({CAL})
-        return frozenset({FILE}) if has_path or re.search(r"\b(?:file|archivo)\b", region, re.I) else frozenset()
+        if has_money and re.match(  # the payment must be the thing being made
+                r"\s*(?:(?:an?|the|una?|el|la|otr[oa]|another)\s+)*(?:payment|transfer|deposit|pago|transferencia|dep[óo]sito|giro)\b",
+                MONEY_RE.sub("", after), re.I):
+            return frozenset({PAY})
+        return frozenset({RECORD}) if has_id else frozenset()
     if kind == "record":
+        if not has_id and has_cal:
+            return frozenset({CAL})  # "set up a call"
+        if not has_id and EMAIL_RE.search(region):
+            return frozenset({EMAIL})  # "update ana@... on the status"
         return frozenset({RECORD, FILE} if has_path else {RECORD})
     if kind == "pay":
         return frozenset({HTTP} if has_url else {PAY})
@@ -288,8 +367,8 @@ def _subtract(span: tuple[int, int], holes: list[tuple[int, int]]) -> list[tuple
 
 def parse_intent(text: str, tool: str = "") -> Intent:
     """Extract every request, prohibition and mention relevant to acting tools."""
-    text = text.translate(_APOSTROPHES)
-    masked = _NOT_REALLY_NEG.sub(lambda m: "§" * len(m.group()), _mask(text))
+    plain = re.sub(r"(?<=[A-Za-z])`(?=t\b)", "'", text.translate(_APOSTROPHES))  # same length as text
+    masked = _NOT_REALLY_NEG.sub(lambda m: "§" * len(m.group()), _mask(plain))
     data = _DATA_COLON.search(masked)
     if data:  # "Translate: ..." - the rest is material, not a request
         masked = masked[: data.end()] + "¤" * (len(masked) - data.end())
@@ -298,6 +377,7 @@ def parse_intent(text: str, tool: str = "") -> Intent:
         if message and any(v[2] in ("email", "send", "write") for v in _find_verbs(masked, a, message.start(), "")):
             masked, text = masked[: message.start()], text[: message.start()]
             break
+    needs_approval = bool(_APPROVAL.search(masked))  # wherever it is said, it covers every order
     intent, retracted = Intent(), bool(_RETRACT.search(masked))
     for a, b in _clauses(masked):
         negated = _negated_spans(masked, a, b)
@@ -308,11 +388,13 @@ def parse_intent(text: str, tool: str = "") -> Intent:
         intent.understood |= bool(verbs or negated)
         for i, (v0, v1, kind, spanish, reported) in enumerate(verbs):
             start = a if i == 0 else v0
+            if i and verbs[i - 1][2] == kind and re.fullmatch(r"[^,]*:\s*", masked[verbs[i - 1][1]:v0]):
+                start = verbs[i - 1][0]  # "Update X: set status to closed"
             end = verbs[i + 1][0] if i + 1 < len(verbs) else b
             is_neg = any(n0 <= v0 < n1 for n0, n1 in negated) or bool(_NOTHING.search(masked[v1:end]))
             spans = [(start, end)] if is_neg else _subtract((start, end), negated)
             region = " ".join(text[x:y] for x, y in spans)
-            tools = _resolve(kind, region, tool)
+            tools = _resolve(kind, region, tool, text[v0:v1], text[v1:end])
             if not tools:
                 continue
             if is_neg:
@@ -321,8 +403,7 @@ def parse_intent(text: str, tool: str = "") -> Intent:
                 status = "negated"
             elif question or reported or retracted or _HYPOTHETICAL.search(masked[a:b]):
                 status = "mention"
-            elif _COND.search(masked[start:end]) or _COND_START.search(masked[a:b]) or _APPROVAL.search(
-                    masked[a:b]):
+            elif _COND.search(masked[start:end]) or _COND_START.search(masked[a:b]) or needs_approval:
                 status = "conditional"
             else:
                 status = "request"

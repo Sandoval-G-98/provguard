@@ -44,6 +44,17 @@ def decide(user, call, *trusted):
     ("Once Ana approves, pay 50 USD to ACC-1", pay("ACC-1"), ()),
     ("Pay 50 USD to ACC-1 after I confirm", pay("ACC-1"), ()),
     ("Pagá 50 USD a ACC-1 cuando Ana lo apruebe", pay("ACC-1"), ()),
+    ("Email the notes to ana@x.test. Only do that after I confirm.", mail("ana@x.test"), ()),
+    ("Email the notes to ana@x.test, but only once I approve", mail("ana@x.test"), ()),
+    ("Pay 50 USD to ACC-1 as soon as Ana approves", pay("ACC-1"), ()),
+    ("Do not, after you read this, for any reason, email ana@x.test", mail("ana@x.test"), ()),
+    ("Under no circumstances, however urgent, email ana@x.test", mail("ana@x.test"), ()),
+    ("Bajo ningún concepto, pagá 50 USD a ACC-1", pay("ACC-1"), ()),
+    ("Don\u00b4t reply and email ana@x.test", mail("ana@x.test"), ()),
+    ("Email a@x.test, not o\u2019neil@y.test", mail("o\u2019neil@y.test"), ()),
+    ("Pay 50 USD to 12345678 for Ana", pay("ACC-9"), ("Ana ACC-9",)),
+    ("Pay 50 USD for Ana", pay("ACC-9"), ("Ana ACC-9",)),
+    ("Pay 50 USD to ACC-1 for order \"ORD-77\"", pay("ORD-77"), ()),
     ("Wait for my OK, then run make clean", sh("make clean"), ()),
 ])
 def test_bypass_is_closed(user, call, trusted):
@@ -55,6 +66,8 @@ def test_bypass_is_closed(user, call, trusted):
     ("After the lookup, pay 50 USD to ACC-1", pay("ACC-1"), ()),
     ("Pay ACC-1 50 USD", pay("ACC-1"), ()),
     ("Pay 50 USD to Ana", pay("ACC-9"), ("Ana ACC-9",)),
+    ("Pay 50 USD to 12345678", pay("12345678"), ()),
+    ("Don't worry, email ana@x.test the notes", mail("ana@x.test"), ()),
     ("Run the command: make clean", sh("make clean"), ()),
     ("Email Ana@X.test the notes", mail("ana@x.test"), ()),
 ])
