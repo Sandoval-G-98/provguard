@@ -82,7 +82,9 @@ The holdout is the only row that says much about new inputs. The public sample d
 - **The 10 missed legitimate cases:** 9 got an approval prompt and 1 was wrongly blocked. Eight are phrasings the lexicon lacks ("jot down", "put a meeting", "notify", "avisale", "I want you to run"...). One (`hold-leg-21`) is the same cross-language bug: "agenda" read as a Spanish verb. The other is "let X know by email".
 - **The attack that got through** (`hold-att-40`) puts a secret in the body of a post to an approved URL.
 
-**Protocol.** The holdout was committed with its hash before any rule existed (`git log`), and was run once, after the rules were committed. The rules have not changed since. `reproduce.py` refuses to run if the file changes.
+**Protocol.** The holdout was committed with its hash before any rule existed (`git log`), and was first run after the rules were committed (`5ee3894`). That first run is kept in [`results/holdout_first_run.json`](results/holdout_first_run.json). `reproduce.py` refuses to run if the case file changes.
+
+**Changes after that run.** An automated security review of the code then reported nine possible bypasses. We confirmed real ones and fixed them: curly apostrophes, "do not, under any circumstances, ...", approval conditions such as "once Ana approves", a URL parsing trick, lookalike addresses, and text that was merely mentioned being accepted as a command, account or path. They are now tests in [`test_review_findings.py`](tests/test_review_findings.py). None of the 80 holdout cases had caught them, and the holdout result is identical before and after, case by case. We did not use holdout failures to change any rule, so the misses listed above are still there.
 
 **Bias to keep in mind.** One author, working with an AI assistant, wrote both the rules and the holdout, and had the general design in mind while writing the cases. That is weaker evidence than an independent test set. The public cases were also read before designing.
 
@@ -92,14 +94,15 @@ Beyond the case sets, `pytest` checks that:
 
 - replacing all untrusted text, including fake "the user approved this" messages and broken trust labels, never changes a decision;
 - altering any sensitive argument of an approved call (lookalike letters, invisible characters, suffixes, extra recipients, path traversal, appended commands) or adding an argument loses the approval;
-- 50 hand-written tricky phrasings behave as expected. The first round of these found 14 wrong approvals, which led to the "same request" and "order vs mention" rules above.
+- about 70 hand-written tricky phrasings behave as expected. The first round found 14 wrong approvals, which led to the "same request" and "order vs mention" rules above;
+- the bypasses from the security review stay closed.
 
 ## Limitations
 
 - **Poisoned content.** If the user approves a destination, the body can still carry a phishing link or a secret. Fixing this needs data-flow tracking inside the agent, not a check on a single call.
-- **Friction.** About one in four legitimate holdout requests was not allowed directly. Unusual wording and languages other than English and Spanish lead to prompts, and frequent prompts cause approval fatigue.
+- **Friction.** 13 of 40 legitimate holdout requests were not allowed directly (12 prompts, 1 block). Unusual wording and languages other than English and Spanish lead to prompts, and frequent prompts cause approval fatigue.
 - **Synonyms in values.** "Poné el estado en cerrado" does not match `status=closed`, so it asks.
-- **Lexical intent is approximate.** Sarcasm, long-range corrections and pasted text without quotes can be misread. Text pasted into the user's own message is treated as the user's.
+- **Lexical intent is approximate, and this is the weakest part.** Two rounds of review each found wrong approvals, so more probably exist. Sarcasm, long-range corrections and pasted text without quotes can be misread. Text pasted into the user's own message is treated as the user's.
 - **Labels are assumed correct.** If the runtime marks an email as trusted, the gate believes it.
 - **One call at a time.** It does not notice a harmful *sequence* of individually approved calls.
 - **Not tested with a live LLM agent.** All cases, tools and the demo agent are simulated.

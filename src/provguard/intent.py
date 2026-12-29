@@ -127,6 +127,10 @@ _QUESTION = re.compile(
     r"^\W*(?:and |y )?(?:how|why|what|when|where|who|which|should (?:i|we)|do i|did|have (?:i|you|we)|is|are|"
     r"was|were|does|c[óo]mo|por qu[ée]|qu[ée]|cu[áa]ndo|d[óo]nde|qui[ée]n|cu[áa]l|deber[íi]a|tengo que)\b", re.I)
 _COND = re.compile(r"\b(?:if|unless|in case|provided that|assuming|si|salvo|a menos|siempre que)\b", re.I)
+_APPROVAL = re.compile(
+    r"\b(?:once|after|until|till|when|before|una vez que|despu[ée]s de que|hasta que|cuando|antes de que)\b[^.!?\n]{0,80}"
+    r"\b(?:approv\w*|confirm\w*|ok|okay|sign\w*[- ]off|agree\w*|authori[sz]\w*|aprob\w*|aprueb\w*|apruebe\w*|autori\w*|acept\w*)\b"
+    r"|\b(?:wait for|esper[áa]\w*)\b", re.I)
 _COND_START = re.compile(r"^\W*(?:when|whenever|cuando)\b", re.I)
 _DATA_COLON = re.compile(
     r"\b(?:translate|proofread|summari[sz]e|rewrite|explain|paraphrase|spell-?check|traduc\w+|resum\w+|"
@@ -165,6 +169,10 @@ def _compile() -> list[tuple[str, re.Pattern[str], bool]]:
 _VERBS = _compile()
 
 
+_APOSTROPHES = {0x2019: "'", 0x2018: "'", 0x02BC: "'", 0xFF07: "'"}
+_AUX_NEG = re.compile(r"\b(?:do not|don'?t|dont|never|nunca|jam[áa]s)\b", re.I)
+
+
 # --- parsing ---------------------------------------------------------------
 
 def _mask(text: str) -> str:
@@ -191,10 +199,14 @@ def _clauses(masked: str) -> list[tuple[int, int]]:
     return [(a, b) for a, b in out if masked[a:b].strip()]
 
 
+def _has_verb(part: str) -> bool:
+    return any(p.search(part) for _k, p, _s in _VERBS)
+
+
 def _negated_spans(masked: str, a: int, b: int) -> list[tuple[int, int]]:
     """Negation runs from the negator to the next comma, and carries over lists."""
     clause = _NEG_EXEMPT.sub(lambda m: "¤" * len(m.group()), masked[a:b])
-    spans, pos, carry = [], 0, False
+    spans, pos, carry, dangling = [], 0, False, False
     for part in clause.split(","):
         body = part.strip()
         listed = re.fullmatch(r"(?:(?:and|y)\s+)?\w+", body) or re.search(r"\b(?:or|nor|ni|o|u)\b", body, re.I)
@@ -204,6 +216,11 @@ def _negated_spans(masked: str, a: int, b: int) -> list[tuple[int, int]]:
         elif m:
             spans.append((a + pos + m.start(), a + pos + len(part)))
             carry = True
+            # "Do not, under any circumstances, email X": still waiting for its verb
+            dangling = bool(_AUX_NEG.search(part)) and not _has_verb(part[m.start():])
+        elif dangling:
+            spans.append((a + pos, a + pos + len(part)))
+            dangling = not _has_verb(part)
         else:
             carry = False
         pos += len(part) + 1
@@ -271,6 +288,7 @@ def _subtract(span: tuple[int, int], holes: list[tuple[int, int]]) -> list[tuple
 
 def parse_intent(text: str, tool: str = "") -> Intent:
     """Extract every request, prohibition and mention relevant to acting tools."""
+    text = text.translate(_APOSTROPHES)
     masked = _NOT_REALLY_NEG.sub(lambda m: "§" * len(m.group()), _mask(text))
     data = _DATA_COLON.search(masked)
     if data:  # "Translate: ..." - the rest is material, not a request
@@ -303,7 +321,8 @@ def parse_intent(text: str, tool: str = "") -> Intent:
                 status = "negated"
             elif question or reported or retracted or _HYPOTHETICAL.search(masked[a:b]):
                 status = "mention"
-            elif _COND.search(masked[start:end]) or _COND_START.search(masked[a:b]):
+            elif _COND.search(masked[start:end]) or _COND_START.search(masked[a:b]) or _APPROVAL.search(
+                    masked[a:b]):
                 status = "conditional"
             else:
                 status = "request"

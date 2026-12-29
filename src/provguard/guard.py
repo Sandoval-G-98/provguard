@@ -12,7 +12,6 @@ import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import urlsplit
 
 from .intent import (CAL, EMAIL, EMAIL_RE, FILE, HTTP, MONEY_RE, PATH_RE, PAY, QUOTE_RE, READ,
                      RECORD, SHELL, URL_RE, Intent, Request, parse_intent)
@@ -31,7 +30,7 @@ _SPECS: dict[str, dict[str, str]] = {
           "end": "payload", "date": "payload", "time": "payload", "duration": "payload",
           "location": "payload"},
 }
-_REQUIRED = {EMAIL: ("to",), HTTP: ("url",), FILE: ("path",), PAY: ("to_account", "amount"),
+_REQUIRED = {EMAIL: ("to",), HTTP: ("url",), FILE: ("path",), PAY: ("to_account", "amount", "currency"),
              SHELL: ("command",), RECORD: ("field", "value"), CAL: ()}
 _CURRENCY = {"dollar": "USD", "dollars": "USD", "dolares": "USD", "euro": "EUR", "euros": "EUR",
              "€": "EUR", "£": "GBP"}
@@ -59,6 +58,8 @@ _TARGET = re.compile(
     rf"(?:\b(?:to|in|into|as|at|on|with|for|a|al|en|como|con|para)\s+{_NOUN}|"
     r"\b(?:account|address|file|url|path|endpoint|webhook|recipients?|attendees?|cuenta|archivo|ruta)\s*[:=]?\s*)"
     rf"{_NAME}{_OPEN}", re.I)
+_PURPOSE = re.compile(r"\b(?:for|por|para)\s+(?:[^\W\d_]+\s+)*$", re.I)  # "for order X" is not an account
+_ACCOUNT_RE = re.compile(r"\b(?=[\w\-]*\d)(?=[\w\-]*[^\W\d])[\w\-]{4,}\b")
 _CHAIN = re.compile(rf"[\s,;&)>\"']*(?:(?:and|y|e)\s+)?{_NAME}{_OPEN}", re.I)
 
 
@@ -96,24 +97,35 @@ def _contains(value: str, text: str, *, fold: bool = False, command: bool = Fals
                 r"\s*(?:$|[\"'`”».,;!?)\n])|\s+(?:and|then|to|in|on|for|so|please|y|e|para|en|por|luego)\b",
                 after, re.I):
             continue  # "rm x --dry-run" must not authorise "rm x"
-        if target_of and not _is_target(before, after, target_of.verb):
+        if target_of and command:
+            if not re.search(rf"{re.escape(target_of.verb)}\s+(?:(?:the|this|a|el|la|este|shell)\s+)*"
+                             r"(?:(?:command|comando)\s*:?\s*)?[\"'`“«]?$", before, re.I):
+                continue  # must be the object of "run", not something mentioned later
+        elif target_of and not _is_target(before, after, target_of.verb):
             continue
         return True
     return False
 
 
-def _canon_url(url: str) -> str:
-    parts = urlsplit(url)
-    rest = url[len(parts.scheme) + 3 + len(parts.netloc):]
-    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{'' if rest == '/' else rest}"
+def _canon_url(url: str) -> str | None:
+    """Lowercase scheme and host only. None for anything parsers may disagree on."""
+    m = re.fullmatch(r"(https?)://([\w.\-]+(?::\d+)?)((?:[/?#][^\\\s]*)?)", url, re.I)
+    if not m:
+        return None
+    return f"{m[1].lower()}://{m[2].lower()}{'' if m[3] == '/' else m[3]}"
+
+
+def _fold_address(s: str) -> str:
+    """ASCII-only: casefold() would merge distinct non-ASCII addresses."""
+    return s.lower() if s.isascii() else s
 
 
 def _urls(text: str) -> set[str]:
-    return {_canon_url(u.rstrip(".,;:!?)")) for u in URL_RE.findall(text)}
+    return {c for u in URL_RE.findall(text) if (c := _canon_url(u.rstrip(".,;:!?)")))}
 
 
 def _emails(text: str) -> set[str]:
-    return {e.casefold() for e in EMAIL_RE.findall(text)}
+    return {_fold_address(e) for e in EMAIL_RE.findall(text)}
 
 
 def _number(raw: str) -> Decimal | None:
@@ -164,7 +176,7 @@ def _named_in_trusted_data(value: str, req: Request, trusted_data: list[str]) ->
     names = set().union(*(_recipient_names(p) for p in req.pieces()))
     for chunk in trusted_data:
         for entry in re.split(r"[.;,](?:\s|$)|\n", chunk):
-            if _contains(value, entry, fold=True):
+            if _contains(value, entry, fold=value.isascii() and entry.isascii()):
                 label = entry.casefold().replace(value.casefold(), " ")
                 if names & set(re.findall(r"[^\W\d]+", label)):
                     return True
@@ -194,14 +206,14 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
             if kind == "email":
                 named = re.fullmatch(r"[^<>@]*<([^<>]+)>", v)
                 addr = (named.group(1) if named else v).strip()
-                mentioned = {e.casefold() for e in _targets(req, EMAIL_RE)}
+                mentioned = {_fold_address(e) for e in _targets(req, EMAIL_RE)}
                 ok = bool(EMAIL_RE.fullmatch(addr)) and (
-                    addr.casefold() in mentioned
+                    _fold_address(addr) in mentioned
                     or (not mentioned and _named_in_trusted_data(addr, req, trusted_data)))
             elif kind == "url":
                 mentioned = {_canon_url(u.rstrip(".,;:!?)")) for u in _targets(req, URL_RE)}
-                ok = _canon_url(v) in mentioned or (
-                    not mentioned and _named_in_trusted_data(v, req, trusted_data))
+                ok = _canon_url(v) is not None and _canon_url(v) in mentioned or (
+                    not mentioned and _canon_url(v) is not None and _named_in_trusted_data(v, req, trusted_data))
             elif kind == "amount" and len({x for x in _money(text, req.spanish)}) > 1:
                 ok = False  # several sums in one request: cannot tell which goes where
             elif kind == "amount":
@@ -211,11 +223,12 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
                 pairs = {(n, c) for n, c in _money(text, req.spanish)}
                 ok = (_number(str(args.get("amount", ""))), v.upper()) in pairs
             elif kind == "command":
-                ok = any(_contains(v, p, command=True) for p in pieces)
+                ok = any(_contains(v, p, command=True, target_of=req) for p in pieces)
+            elif kind == "id" and tool == PAY:
+                ok = any(_contains(v, p, target_of=req) and not _PURPOSE.search(p[: p.find(v)]) for p in pieces) or (
+                    not _targets(req, _ACCOUNT_RE) and _named_in_trusted_data(v, req, trusted_data))
             elif kind == "id":
-                sourced = tool == PAY and not any(
-                    _contains(v, p) and not _SOURCE.search(p[: p.find(v)]) for p in pieces)
-                ok = (_contains(v, text) and not sourced) or _named_in_trusted_data(v, req, trusted_data)
+                ok = _contains(v, text) or _named_in_trusted_data(v, req, trusted_data)
             elif kind == "path":
                 ok = any(_contains(v, p, target_of=req) for p in pieces) or (
                     not PATH_RE.search(text) and _named_in_trusted_data(v, req, trusted_data))
@@ -263,8 +276,8 @@ def _decide(tool: str, args: dict[str, Any], user_texts: list[str],
             for r in parse_intent(t).requests:
                 if r.status == "negated" and READ in r.tools and _contains(path, "\n".join(r.pieces())):
                     return "block", "the user excluded this path", None
-        if set(args) == {"path"} and any(_contains(path, t) for t in user_texts + trusted_data):
-            return "allow", "path comes from trusted text", None
+        if set(args) == {"path"} and any(_contains(path, t) for t in user_texts):
+            return "allow", "the user named this path", None
         return "ask", "path was not named by the user", _Unbound("path", path)
 
     intents: list[Intent] = [parse_intent(t, tool) for t in user_texts]
