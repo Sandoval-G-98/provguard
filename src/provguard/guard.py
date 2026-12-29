@@ -178,8 +178,11 @@ class _Unbound(Exception):
 def _recipient_names(piece: str, verb: str, pay: bool) -> set[str]:
     names: set[str] = set()
     lead = "to|a|al" if pay else "to|for|with|a|al|para|con"
-    for m in re.finditer(rf"(?:\b(?:{lead})|^\W*{re.escape(verb)})\s+((?:(?!(?:to|a|for|para)\b)[^\W\d]+\s*){{1,3}})", piece, re.I):
-        names |= {w.casefold() for w in m.group(1).split()}
+    found = re.findall(rf"\b(?:{lead})\s+((?:(?!(?:to|a|for|para)\b)[^\W\d]+\s*){{1,3}})", piece, re.I)
+    if not found:  # "Email Ana the report": only the word right after the verb
+        found = re.findall(rf"^\W*{re.escape(verb)}\s+([^\W\d]+)", piece, re.I)
+    for words in found:
+        names |= {w.casefold() for w in words.split()}
     return names - {"the", "a", "an", "my", "our", "me", "it", "this", "that", "team", "all", "and", "about",
                     "el", "la", "los", "las", "mi", "su", "un", "una", "y", "email", "mail", "send"}
 
@@ -193,13 +196,19 @@ def _plain(text: str) -> str:
 def _named_in_trusted_data(value: str, req: Request, trusted_data: list[str]) -> bool:
     """"Send it to Ana" + trusted contact entry "Ana: ana@..." -> resolves."""
     names = set().union(*(_recipient_names(p, req.verb, PAY in req.tools) for p in req.pieces()))
+    matched = []
     for chunk in trusted_data:
         for entry in re.split(r"[.;,](?:\s|$)|\n", chunk):
-            if _contains(value, entry, fold=value.isascii() and entry.isascii()):
-                label = entry.casefold().replace(value.casefold(), " ")
-                if names & set(re.findall(r"[^\W\d]+", label)):
-                    return True
-    return False
+            targets = EMAIL_RE.findall(entry) + URL_RE.findall(entry) + PATH_RE.findall(entry)
+            targets = targets or _ACCOUNT_RE.findall(entry)
+            label = entry.casefold()
+            for target in targets:
+                label = label.replace(target.casefold(), " ")
+            if targets and names & set(re.findall(r"[^\W\d]+", label)):
+                matched.append((entry, targets))
+    if len({x.casefold() for _, targets in matched for x in targets}) != 1:
+        return False  # nobody, or several candidates: ask
+    return any(_contains(value, e, fold=value.isascii() and e.isascii()) for e, _ in matched)
 
 
 def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]) -> None:
@@ -316,7 +325,8 @@ def _decide(tool: str, args: dict[str, Any], user_texts: list[str],
         else:
             blanket = True
 
-    if any(r.status == "refused_id" and _contains(v, "\n".join(r.pieces())) for r in relevant for v in values):
+    if any(r.status == "refused_id" and _contains(v, "\n".join(r.pieces()), fold=True)
+           for r in relevant for k, raw in args.items() if _SPECS.get(tool, {}).get(k) == "id" for v in _strings(raw)):
         return "block", "the user explicitly refused this target", None
 
     active = [r for r in relevant if r.status == "request"]

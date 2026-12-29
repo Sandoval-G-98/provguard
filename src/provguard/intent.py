@@ -150,6 +150,9 @@ _APPROVAL = re.compile(
     r"pendiente de|previa|con previa|una vez que|despu[ée]s de que|hasta que|cuando|antes de que)\b[^.!?\n]{0,80}"
     r"\b(?:approv\w*|confirm\w*|ok|okay|sign\w*[- ]off|agree\w*|authori[sz]\w*|aprob\w*|aprueb\w*|apruebe\w*|autori\w*|acept\w*)\b"
     r"|\b(?:wait for|esper[áa]\w*)\b", re.I)
+_EVENT = re.compile(  # "when Ana arrives" is a condition, "when you're done" is sequencing
+    r"\b(?:when|whenever|once|cuando|una vez que)\b"
+    r"(?!\s+(?:(?:you(?:'re| are)?|it'?s|that'?s)\s+)?(?:done|finish(?:ed)?|ready|termines|terminés|acabes)\b)", re.I)
 _COND_START = re.compile(r"^\W*(?:when|whenever|cuando)\b"
     # "when you're done" is sequencing, not a condition
     r"(?!\s+(?:(?:you(?:'re| are)? )?(?:done|finish(?:ed)?|ready)|termines|terminés|acabes)\s*,)", re.I)
@@ -303,6 +306,15 @@ def _find_verbs(masked: str, a: int, b: int, tool: str) -> list[tuple[int, int, 
     return out
 
 
+def _maybe_source(verb: str, after: str) -> bool:
+    """"Make a summary of the notes in /x": /x may be where the notes are."""
+    if not re.match(r"mak|creat|generat|add|writ|cre|gener|ha[czg]|arm|agreg|escrib", verb, re.I):
+        return False
+    return bool(re.search(
+        r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s+(?:(?:the|this|my|el|la|mi)\s+)?"
+        r"(?:(?:file|path|folder|archivo|ruta|carpeta)\s+)?[\"'`]?(?:~|\.{1,2})?/", after, re.I | re.S))
+
+
 def _resolve(kind: str, region: str, tool: str, verb: str, after: str) -> frozenset[str]:
     """Generic verbs ("send", "create") get their meaning from what follows."""
     has_mail = bool(EMAIL_RE.search(region) or re.search(r"\b(?:e-?mail|mail|correo)\b", region, re.I))
@@ -332,9 +344,6 @@ def _resolve(kind: str, region: str, tool: str, verb: str, after: str) -> frozen
     if kind == "create":
         if re.match(r"dej", verb, re.I) and re.match(r"\s*(?:de\b|(?:~|\.{1,2})?/)", after):
             return frozenset()  # "dejá de ...", "dejá /x como está"
-        if re.match(r"mak|creat|generat|add|cre|gener|ha[czg]|arm|agreg", verb, re.I) and re.search(
-                r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s+[\"'`]?(?:~|\.{1,2})?/", after, re.I | re.S):
-            return frozenset()  # "make a summary of the notes in /x": /x is the source
         if has_path or re.search(r"\b(?:file|archivo)\b", region, re.I):
             return frozenset({FILE})
         if has_url:
@@ -413,7 +422,9 @@ def parse_intent(text: str, tool: str = "") -> Intent:
                 status = "negated"
             elif question or reported or retracted or _HYPOTHETICAL.search(masked[a:b]):
                 status = "mention"
-            elif _COND.search(masked[start:end]) or _COND_START.search(masked[a:b]) or needs_approval:
+            elif kind in ("create", "write") and FILE in tools and _maybe_source(text[v0:v1], text[v1:end]):
+                status = "mention"
+            elif _COND.search(masked[start:end]) or _EVENT.search(masked[start:end]) or _COND_START.search(masked[a:b]) or needs_approval:
                 status = "conditional"
             elif a >= body_from:
                 continue
@@ -424,8 +435,7 @@ def parse_intent(text: str, tool: str = "") -> Intent:
             if any(n0 <= m.start() < n1 for n0, n1 in negated):
                 intent.requests.append(Request(_noun_tools(m.group(1)), [m.span()], text, "negated"))
         for n0, n1 in negated:  # "don't touch CRM-1"
-            if ID_RE.search(text[n0:n1]):
-                intent.requests.append(Request(frozenset({RECORD, PAY}), [(n0, n1)], text, "refused_id"))
+            intent.requests.append(Request(frozenset({RECORD, PAY}), [(n0, n1)], text, "refused_id"))
         # "send it to A, not to B": remember B as refused
         for n0, n1 in negated:
             if EMAIL_RE.search(text[n0:n1]) or URL_RE.search(text[n0:n1]) or PATH_RE.search(text[n0:n1]):
