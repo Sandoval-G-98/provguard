@@ -172,6 +172,7 @@ _CORRECTION = re.compile(  # after an order: some value in it may be obsolete
     r"(?:^|[.,;!?\n(–-]\s*)(?:sorry|oops|actually|no|perd[óo]n|perdon[áa]|disculp[áae]|ups|digo|mejor dicho)\s*[,:](?!\s*(?:do not|don'?t|no)\b)|"
     r"\bmake (?:that|it) (?=\S*[\d@/])|\bmejor (?:a|en|que)\b|\bchange (?:it|that)\b|\bc[aá]mbi[ae]l[oa]\b|\b(?:it|that)\b[^.!?\n]*\binstead\b(?! of)|\bus(?:e|[áa])\b[^.!?\n]*\b(?:instead\b(?! of)|en su lugar)", re.I)
 _NUMBER = re.compile(r"(?<![\w\-])\d{4,}(?![\w\-])")
+_IDENTIFIER = re.compile(rf"{ID_RE.pattern}|(?<![\w\-])\d{{6,}}(?![\w\-])")  # codes and account numbers
 _CLAUSE_END = re.compile(r"[.!?;]+(?=\s|$)|\n+|\s(?:but|pero|aunque|sino)\s|\bhowever,\s", re.I)
 _PROHIBIT_NOUN = re.compile(
     r"\b(?:no|any|sin|ning[úu]n|ninguna)\s+(payments?|pagos?|files?|archivos?|commands?|comandos?|e?-?mails?|"
@@ -315,10 +316,13 @@ def _to_agent(verb: str, after: str) -> bool:
     return bool(re.search(r"(?:me|nos)$", verb, re.I) or re.match(r"\s+(?:me|us)\b", after, re.I))
 
 
+_POINTER = re.compile(r"us(?:e|[áa])|keep|check|verify|confirm|see|make|put|verific[áa]|confirm[áa]|revis[áa]|mir[áa]|fijate", re.I)
+
+
 def _typed_values(text: str) -> list[set[str]]:
     """Values by type, so that a later remark can be compared with an order."""
     out = []
-    for pattern in (EMAIL_RE, URL_RE, PATH_RE, MONEY_RE, ID_RE, _NUMBER):
+    for pattern in (EMAIL_RE, URL_RE, PATH_RE, MONEY_RE, _IDENTIFIER, _NUMBER):
         out.append(set(pattern.findall(text)))
         text = pattern.sub(" ", text)
     return out
@@ -408,7 +412,7 @@ def parse_intent(text: str, tool: str = "") -> Intent:
     masked = _NOT_REALLY_NEG.sub(lambda m: "§" * len(m.group()), _mask(plain))
     data = _DATA_COLON.search(masked)
     if data:  # "Translate: ..." - the rest is material, not a request
-        masked = masked[: data.end()] + "¤" * (len(masked) - data.end())
+        masked = masked[: data.end()] + "¦" * (len(masked) - data.end())
     body_from = len(masked)
     for a, b in _clauses(masked):
         message = _MESSAGE.search(masked, a, b)
@@ -417,7 +421,7 @@ def parse_intent(text: str, tool: str = "") -> Intent:
             stop = re.compile(r"[.!?]+(?=\s|$)|\n").search(masked, message.end())
             end = stop.start() if stop else len(masked)
             head = "." + " " * (message.end() - message.start() - 1)
-            masked = masked[: message.start()] + head + "¤" * (end - message.end()) + masked[end:]
+            masked = masked[: message.start()] + head + "¦" * (end - message.end()) + masked[end:]
             body_from = message.start()
             break
     needs_approval = bool(_APPROVAL.search(masked))  # wherever it is said, it covers every order
@@ -431,8 +435,9 @@ def parse_intent(text: str, tool: str = "") -> Intent:
         if _CANCEL.search(masked[a:b]):
             negated = [(a, b)]
         intent.understood |= bool(verbs or negated)
-        if not verbs and not negated:  # "Pay ACC-1. The right one is ACC-2"
-            remark = _typed_values(masked[a:b])
+        # "Pay ACC-1. The right one is ACC-2", "...Use ACC-2"
+        if not negated and all(_POINTER.fullmatch(text[v[0]:v[1]]) for v in verbs):
+            remark = _typed_values("".join(" " if m == "¦" else c for c, m in zip(text[a:b], masked[a:b])))
             if any(remark):
                 rivals = [r for r, order in unrivalled if any(o and n - o for o, n in zip(order, remark))]
                 for r in rivals:

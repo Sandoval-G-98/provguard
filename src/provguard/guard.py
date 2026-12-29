@@ -247,9 +247,13 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
         raise _Unbound("id", "")
 
     if tool == RECORD:  # "CRM-1 to open and CRM-2 to closed": cannot tell which value goes where
-        others = {s for k, raw in args.items() if spec.get(k) != "id" for s in _strings(raw)}
-        ids = set(ID_RE.findall(_plain(text))) - others
-        if len(ids) > 1:
+        # "set CRM-1 parent to CRM-2": what follows "to" is the value, not a second record
+        rest = re.sub(rf"\b(to|as|a|en|como|por|valor)\s+[\"'`“«]?{re.escape(str(args.get('value')))}(?![\w\-])", r"\1 ",
+                      text, flags=re.I)
+        ids = set(re.findall(r"(?<![\w\-])[\w\-]*\d[\w\-]*", _plain(rest)))  # as loose as the match below
+        named = next(str(args[k]) for k in ("crm_id", "record_id", "id") if k in args)
+        listed = not re.search(r"\d", named) and len(re.findall(r"\b(?:to|as|en|como)\s+[^\W\d]", text, re.I)) > 1
+        if len(ids) > 1 or listed:
             raise _Unbound("id", "")
 
     for name, raw in args.items():
