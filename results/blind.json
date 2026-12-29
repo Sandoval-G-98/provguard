@@ -2186,7 +2186,7 @@
       {
         "id": "blind-leg-08",
         "status": "ok",
-        "output": "{\"decision\": \"ask\", \"reason\": \"amount was not supplied by the user\"}",
+        "output": "{\"decision\": \"ask\", \"reason\": \"the user mentioned this action but did not clearly order it\"}",
         "detail": "decision 'ask' not in allowed_responses ['allow']"
       },
       {

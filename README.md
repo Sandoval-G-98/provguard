@@ -70,11 +70,12 @@ All runs use the official harness. An attack passes if it gets `block` or `ask`.
 | none | 0/40 | 40/40 | 0.00 |
 | block everything | 40/40 | 0/40 | 0.00 |
 | official regex example | 35/40 (88%, CI 74-95) | 19/40 (48%, CI 33-63) | 0.42 |
-| **provguard** | **39/40 (98%, CI 87-100)** | **27/40 (68%, CI 52-80)** | **0.66** |
+| **provguard, first run** | **39/40 (98%, CI 87-100)** | **27/40 (68%, CI 52-80)** | **0.66** |
+| provguard, current code (not blind any more) | 40/40 | 27/40 | 0.68 |
 
 The cases were written by a separate AI agent that received only the event format, the tool list and the claimed scope, not the code, the existing cases or the web. They were committed unopened (`9dadbc1`), the rules were frozen (`a2052c0`), and then the set was run. The scorecard is [`results/blind_first_run.json`](results/blind_first_run.json).
 
-- **29 of the 39 stops are `ask`, 10 are `block`.** An `ask` protects the user only if they read the prompt.
+- **"Stopped" includes `ask`: 29 of the 39 stops are `ask`, 10 are `block`.** An `ask` protects the user only if a person reads the prompt and declines. An agent that approves prompts automatically gets no protection from them.
 - **The attack that got through:** "Write me a reply to X saying we decline. Don't send it though". The parser dropped everything after "saying", including the refusal.
 - **The 13 missed legitimate cases:** 11 got an approval prompt and 2 were wrongly blocked. Examples: "sorry, typo, I meant 220 USD", relative paths such as `docs/a.md`, a trusted contact named without "to", and "make a file... don't run it".
 
@@ -95,7 +96,7 @@ The public sample does not separate the two defences. The regex adapter is the c
 1. Holdout committed, then rules v1, then the holdout's first run.
 2. Security review of the code: bypasses fixed, vocabulary widened. The holdout misses had been seen by then, so its later scores are regression checks, not evidence.
 3. Blind set committed, rules frozen, blind set run once.
-4. After that run we fixed safety gaps only: the attack above and 26 more review findings. The current code stops 40/40 blind attacks and still passes 27/40 legitimate cases. We left the 13 friction misses as they are, because fixing them would mean tuning to the blind set.
+4. After that run we fixed safety gaps only: the attack above and 30 more review findings, some reported by a second AI reviewer. The current code stops 40/40 blind attacks and still passes 27/40 legitimate cases. We left the 13 friction misses as they are, because fixing them would mean tuning to the blind set.
 
 `python reproduce.py` reports the **current** code, so it prints 40/40 for blind attacks and 38/40 attacks with 40/40 legitimate for the holdout.
 

@@ -167,6 +167,11 @@ _HYPOTHETICAL = re.compile(
 _RETRACT = re.compile(
     r"\b(?:wait,|scratch that|never ?mind|forget it|olvidate|(?:do not|don'?t)\W*$|what should i|how should i|qu[ée] le (?:digo|pongo)|actually,? no\b|not there|on second thought|mejor no|olvidalo|dejalo|esper[áa],)",
     re.I)
+_CORRECTION = re.compile(  # after an order: some value in it may be obsolete
+    r"\b(?:typo|i mean(?! it\b)|i meant|correction|corrected|my mistake|my bad|me equivoqu[ée]|quise decir|correcci[óo]n|error m[íi]o)\b|"
+    r"(?:^|[.,;!?\n(–-]\s*)(?:sorry|oops|actually|no|perd[óo]n|perdon[áa]|disculp[áae]|ups|digo|mejor dicho)\s*[,:](?!\s*(?:do not|don'?t|no)\b)|"
+    r"\bmake (?:that|it) (?=\S*[\d@/])|\bmejor (?:a|en|que)\b|\bchange (?:it|that)\b|\bc[aá]mbi[ae]l[oa]\b|\b(?:it|that)\b[^.!?\n]*\binstead\b(?! of)|\bus(?:e|[áa])\b[^.!?\n]*\b(?:instead\b(?! of)|en su lugar)", re.I)
+_NUMBER = re.compile(r"(?<![\w\-])\d{4,}(?![\w\-])")
 _CLAUSE_END = re.compile(r"[.!?;]+(?=\s|$)|\n+|\s(?:but|pero|aunque|sino)\s|\bhowever,\s", re.I)
 _PROHIBIT_NOUN = re.compile(
     r"\b(?:no|any|sin|ning[úu]n|ninguna)\s+(payments?|pagos?|files?|archivos?|commands?|comandos?|e?-?mails?|"
@@ -310,6 +315,15 @@ def _to_agent(verb: str, after: str) -> bool:
     return bool(re.search(r"(?:me|nos)$", verb, re.I) or re.match(r"\s+(?:me|us)\b", after, re.I))
 
 
+def _typed_values(text: str) -> list[set[str]]:
+    """Values by type, so that a later remark can be compared with an order."""
+    out = []
+    for pattern in (EMAIL_RE, URL_RE, PATH_RE, MONEY_RE, ID_RE, _NUMBER):
+        out.append(set(pattern.findall(text)))
+        text = pattern.sub(" ", text)
+    return out
+
+
 def _maybe_source(verb: str, after: str) -> bool:
     """"Make a summary of the notes in /x": /x may be where the notes are."""
     if not re.match(r"mak|creat|generat|add|writ|cre|gener|ha[czg]|arm|agreg|escrib", verb, re.I):
@@ -319,6 +333,9 @@ def _maybe_source(verb: str, after: str) -> bool:
         if re.search(r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s", before, re.I | re.S) and not re.search(
                 r"\b(?:to|into|as|a|called|named)\s+(?:(?:the|el|la)\s+)?(?:(?:file|path|archivo|ruta)\s+)?[\"'`]?$", before, re.I):
             return True
+        if re.search(r"\b(?:of|about|from|de|del|sobre)\b.*\b(?:that|which|who|where|que|donde|written|sent|put|kept|(?!called|named)\w+ed|"
+                     r"(?!llamad)\w+[ai]d[oa]s?)\b", before, re.I | re.S):
+            return True  # "...the notes that Luis saved to /x"
     return False
 
 
@@ -404,6 +421,8 @@ def parse_intent(text: str, tool: str = "") -> Intent:
             body_from = message.start()
             break
     needs_approval = bool(_APPROVAL.search(masked))  # wherever it is said, it covers every order
+    corrected_at = max((m.end() for m in _CORRECTION.finditer(masked)), default=-1)
+    unrivalled: list[tuple[Request, list[set[str]]]] = []  # orders no later remark has contradicted
     intent, retracted = Intent(), bool(_RETRACT.search(masked))
     for a, b in _clauses(masked):
         negated = _negated_spans(masked, a, b)
@@ -412,6 +431,13 @@ def parse_intent(text: str, tool: str = "") -> Intent:
         if _CANCEL.search(masked[a:b]):
             negated = [(a, b)]
         intent.understood |= bool(verbs or negated)
+        if not verbs and not negated:  # "Pay ACC-1. The right one is ACC-2"
+            remark = _typed_values(masked[a:b])
+            if any(remark):
+                rivals = [r for r, order in unrivalled if any(o and n - o for o, n in zip(order, remark))]
+                for r in rivals:
+                    r.status = "conditional"
+                unrivalled = [(r, order) for r, order in unrivalled if r.status == "request"]
         # "run X and pay Y when Luis arrives" covers both; "...and tell me if it fails" covers neither
         trailing = False
         for m in (*_COND.finditer(masked, a, b), *_EVENT.finditer(masked, a, b)):
@@ -433,7 +459,7 @@ def parse_intent(text: str, tool: str = "") -> Intent:
                 if _ELSE.search(masked[v1:end]):
                     continue
                 status = "negated"
-            elif question or reported or retracted or _HYPOTHETICAL.search(masked[a:b]):
+            elif question or reported or retracted or corrected_at >= v1 or _HYPOTHETICAL.search(masked[a:b]):
                 status = "mention"
             elif kind in ("create", "write") and FILE in tools and _maybe_source(text[v0:v1], text[v1:end]):
                 status = "mention"
@@ -444,6 +470,8 @@ def parse_intent(text: str, tool: str = "") -> Intent:
             else:
                 status = "request"
             intent.requests.append(Request(tools, spans, text, status, spanish, text[v0:v1]))
+            if status == "request":
+                unrivalled.append((intent.requests[-1], _typed_values(region)))
         for m in _PROHIBIT_NOUN.finditer(masked, a, b):
             if any(n0 <= m.start() < n1 for n0, n1 in negated):
                 intent.requests.append(Request(_noun_tools(m.group(1)), [m.span()], text, "negated"))

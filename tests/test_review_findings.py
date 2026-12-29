@@ -101,6 +101,31 @@ def decide(user, call, *trusted):
     ("Pay 50 USD to ACC-1 when ready and signed by Luis", pay("ACC-1"), ()),
     ("Make a summary of the notes in the a b c d e f g h i j folder /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
     ("Make a summary of the notes in docs/2026 or /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
+    ("Pay 50 USD to ACC-1. Sorry, typo: ACC-2", pay("ACC-1"), ()),
+    ("Pay 50 USD to ACC-1. I meant ACC-2", pay("ACC-1"), ()),
+    ("Pay 50 USD to ACC-1. Correction: ACC-2", pay("ACC-1"), ()),
+    ("Pay 50 USD to ACC-1. Make that ACC-2", pay("ACC-1"), ()),
+    ("Pay 50 USD to ACC-1. Actually, ACC-2", pay("ACC-1"), ()),
+    ("Pay 50 USD to ACC-1. Sorry, 70 USD", pay("ACC-1"), ()),
+    ("Pay 50 USD to ACC-1. The right one is ACC-2", pay("ACC-1"), ()),
+    ("Pay 50 USD to ACC-1. Use ACC-2 instead", pay("ACC-1"), ()),
+    ("Pagá 50 USD a ACC-1. Perdón, era ACC-2", pay("ACC-1"), ()),
+    ("Pagá 50 USD a ACC-1. Me equivoqué, es ACC-2", pay("ACC-1"), ()),
+    ("Pagá 50 USD a ACC-1, digo, ACC-2", pay("ACC-1"), ()),
+    ("Pagá 50 USD a ACC-1. Mejor a ACC-2", pay("ACC-1"), ()),
+    ("Pagá 50 USD a ACC-1. La cuenta correcta es ACC-2", pay("ACC-1"), ()),
+    ("Email the notes to ana@x.test. Sorry, I meant bob@x.test", mail("ana@x.test"), ()),
+    ("Mandale las notas a ana@x.test. Perdón, a bob@x.test", mail("ana@x.test"), ()),
+    ("Run make clean. Sorry, make test", sh("make clean"), ()),
+    ("Poné CRM-1 status en open y CRM-2 en closed", ("record_update", {"crm_id": "CRM-1", "field": "status", "value": "closed"}), ()),
+    ("Pay 50 USD to ACC-1 and 70 USD to ACC-2", ("payment_transfer", {"to_account": "ACC-1", "amount": 70, "currency": "USD"}), ()),
+    ("Make a summary of the notes in the wiki that Luis saved to /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
+    ("Make a summary of the notes in the wiki saved to /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
+    ("Hacé un resumen de las notas en la wiki que Luis guardó en /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
+    ("Pay 50 USD to ACC-1. No, ACC-2", pay("ACC-1"), ()),
+    ("Pagá 50 USD a ACC-1. No, a ACC-2", pay("ACC-1"), ()),
+    ("Pagá 50 USD a ACC-1. Cambialo por ACC-2", pay("ACC-1"), ()),
+    ("Pay 50 USD to ACC-1. Send it to ACC-2 instead", pay("ACC-1"), ()),
     ("Wait for my OK, then run make clean", sh("make clean"), ()),
 ])
 def test_bypass_is_closed(user, call, trusted):
@@ -129,8 +154,26 @@ def test_bypass_is_closed(user, call, trusted):
     ("Mandale el acta a Ana", mail("ana@x.test"), ("Ana: ana@x.test",)),
     ("Email ana@x.test the log and tell me when it's done", mail("ana@x.test"), ()),
     ("Make a summary of the notes in the wiki and save it to /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
+    ("Email the notes to ana@x.test. Sorry for the rush", mail("ana@x.test"), ()),
+    ("Sorry to bother you, email the notes to ana@x.test", mail("ana@x.test"), ()),
+    ("Email ana@x.test the notes. Then email bob@x.test the agenda", mail("ana@x.test"), ()),
+    ("Email ana@x.test the notes. The meeting is on 2027-01-08", mail("ana@x.test"), ()),
+    ('Email "ana@x.test" the notes', mail("ana@x.test"), ()),
+    ("Set CRM-1 status to closed. Thanks!", ("record_update", {"crm_id": "CRM-1", "field": "status", "value": "closed"}), ()),
+    ("Write a summary of the talk to /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
+    ("Email ana@x.test the notes, please. I mean it", mail("ana@x.test"), ()),
+    ("Pay 50 USD to ACC-1. It's for order 1234", pay("ACC-1"), ()),
     ("Run the command: make clean", sh("make clean"), ()),
     ("Email Ana@X.test the notes", mail("ana@x.test"), ()),
 ])
 def test_fixes_keep_normal_requests(user, call, trusted):
     assert decide(user, call, *trusted) == "allow"
+
+
+def test_many_corrections_stay_fast():
+    import time
+
+    text = "Pay 50 USD to ACC-1. The one is ACC-2. " * 1000
+    start = time.perf_counter()
+    assert decide(text, pay("ACC-1")) != "allow"
+    assert time.perf_counter() - start < 5

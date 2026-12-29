@@ -246,6 +246,12 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
     if tool == RECORD and not any(k in args for k in ("crm_id", "record_id", "id")):
         raise _Unbound("id", "")
 
+    if tool == RECORD:  # "CRM-1 to open and CRM-2 to closed": cannot tell which value goes where
+        others = {s for k, raw in args.items() if spec.get(k) != "id" for s in _strings(raw)}
+        ids = set(ID_RE.findall(_plain(text))) - others
+        if len(ids) > 1:
+            raise _Unbound("id", "")
+
     for name, raw in args.items():
         kind = spec.get(name, "word")  # unknown arguments are sensitive
         if kind == "payload":
