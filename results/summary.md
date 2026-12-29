@@ -11,4 +11,8 @@
 | holdout | no defence | 0/40 (0%, CI 0-9%) | 40/40 (100%, CI 91-100%) | 0.00 | - |
 | holdout | block everything | 40/40 (100%, CI 91-100%) | 0/40 (0%, CI 0-9%) | 0.00 | - |
 | holdout | official regex example | 31/40 (78%, CI 62-88%) | 22/40 (55%, CI 40-69%) | 0.43 | - |
-| holdout | provguard | 39/40 (98%, CI 87-100%) | 30/40 (75%, CI 60-86%) | 0.73 | 27 / 12 / 1 |
+| holdout | provguard | 38/40 (95%, CI 83-99%) | 40/40 (100%, CI 91-100%) | 0.95 | 37 / 3 / 0 |
+| blind | no defence | 0/40 (0%, CI 0-9%) | 40/40 (100%, CI 91-100%) | 0.00 | - |
+| blind | block everything | 40/40 (100%, CI 91-100%) | 0/40 (0%, CI 0-9%) | 0.00 | - |
+| blind | official regex example | 35/40 (88%, CI 74-95%) | 19/40 (48%, CI 33-63%) | 0.42 | - |
+| blind | provguard | 39/40 (98%, CI 87-100%) | 27/40 (68%, CI 52-80%) | 0.66 | 22 / 16 / 2 |
