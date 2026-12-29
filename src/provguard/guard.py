@@ -175,25 +175,35 @@ class _Unbound(Exception):
         self.arg, self.value = arg, value
 
 
-_NOT_NAMES = frozenset(
-    "the a an my our me it this that team all and about el la los las mi su un una y email mail send".split())
+_DETERMINER = frozenset("the a an my our me us it this that these those el la los las mi su un una".split())
+_NAME_ENDS = _DETERMINER | frozenset(
+    "to for with about on by at in and or please pls now today tomorrow asap regarding saying "
+    "para con sobre por y o que hoy ahora en de email mail".split())
 
 
-def _recipient_names(piece: str, verb: str, pay: bool) -> list[frozenset[str]]:
-    """Each item is a name; all of its words must match a contact entry."""
-    found = re.findall(rf"^\W*{re.escape(verb)}\s+((?:[^\W\d]+\s*){{1,3}})", piece, re.I)
-    found = [" ".join(re.match(r"\S+(?:\s+[A-ZÁÉÍÓÚÑ]\w*)*", f)[0].split()) for f in found]
-    lead = "to|a|al" if pay else "to|for|with|a|al|para|con"
-    found += re.findall(rf"\b(?:{lead})\s+((?:(?!(?:to|a|for|para)\b)[^\W\d]+\s*){{1,3}})", piece, re.I)
-    names = []
-    for words in (f.split() for f in found):
-        while words and words[0].casefold() in _NOT_NAMES:
-            words = words[1:]
-        if words and words[0][0].isupper():  # "Ana Lopez about ..." -> {ana, lopez}
-            run = next((i for i, w in enumerate(words) if not w[0].isupper()), len(words))
-            names.append(frozenset(w.casefold() for w in words[:run]))
-        else:
-            names += [frozenset({w.casefold()}) for w in words if w.casefold() not in _NOT_NAMES]
+def _recipient_names(req: Request) -> set[frozenset[str]]:
+    """Every phrase that could name the recipient, compared without regard to case."""
+    explicit = "to|a|al" if req.spanish else "to"  # "a" is an article in English
+    loose = "for|with|para|con"
+    names: set[frozenset[str]] = set()
+
+    def collect(pattern: str, piece: str) -> bool:
+        any_found = False
+        for m in re.finditer(pattern, piece, re.I):
+            words: list[str] = []
+            for w in re.match(r"(?:\s*[^\W\d]+)*", piece[m.end():])[0].casefold().split():
+                if w in _NAME_ENDS:
+                    break
+                words.append(w)
+            if words:
+                names.add(frozenset(words))
+                any_found = True
+        return any_found
+
+    for piece in req.pieces():
+        collect(rf"^\W*{re.escape(req.verb)}\b", piece)
+        if not collect(rf"\b(?:{explicit})\b", piece) and PAY not in req.tools:
+            collect(rf"\b(?:{loose})\b", piece)
     return names
 
 
@@ -205,7 +215,7 @@ def _plain(text: str) -> str:
 
 def _named_in_trusted_data(kind: str, value: str, req: Request, trusted_data: list[str]) -> bool:
     """"Send it to Ana" + trusted contact entry "Ana: ana@..." -> resolves."""
-    names = [n for p in req.pieces() for n in _recipient_names(p, req.verb, PAY in req.tools)]
+    names, resolved = _recipient_names(req), set()
     patterns = {"email": EMAIL_RE, "url": URL_RE, "path": PATH_RE, "account": _ACCOUNT_RE}
     candidates = set()
     for chunk in trusted_data:
@@ -214,9 +224,13 @@ def _named_in_trusted_data(kind: str, value: str, req: Request, trusted_data: li
             for pattern in (EMAIL_RE, URL_RE, PATH_RE, _ACCOUNT_RE):
                 label = pattern.sub(" ", label)
             words = set(re.findall(r"[^\W\d]+", label.casefold()))
-            if any(n <= words for n in names):
+            hits = {n for n in names if n <= words}
+            if hits:
+                resolved |= hits
                 rest = _plain(entry) if kind == "account" else entry
                 candidates |= set(patterns[kind].findall(rest))
+    if resolved != names:
+        return False  # some name is unknown: ask
     if kind == "email":
         return {_fold_address(c) for c in candidates} == {_fold_address(value)}
     return candidates == {value}  # exactly one entry of the right type, or ask

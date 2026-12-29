@@ -152,7 +152,7 @@ _APPROVAL = re.compile(
     r"|\b(?:wait for|esper[áa]\w*)\b", re.I)
 _EVENT = re.compile(  # "when Ana arrives" is a condition, "when you're done" is sequencing
     r"\b(?:as soon as|en cuanto)\b|\b(?:when|whenever|once|cuando|una vez que)\b"
-    r"(?!\s+(?:you(?:'re| are)?\s+)?(?:done|finish(?:ed)?|ready|termines|terminés|acabes)\s*(?:[,.;!?]|\b(?:and|y)\b|$))", re.I)
+    r"(?!\s+(?:you(?:'re| are)?\s+)?(?:done|finish(?:ed)?|ready|termines|terminés|acabes)\s*(?:[,.;!?]|$))", re.I)
 _COND_START = re.compile(r"^\W*(?:(?:if|unless|as soon as|en cuanto|si(?!,)|salvo)\b|(?:when|whenever|once|cuando|una vez que)\b"
     # "when you're done" is sequencing, not a condition
     r"(?!\s+(?:(?:you(?:'re| are)? )?(?:done|finish(?:ed)?|ready)|termines|terminés|acabes)\s*,))", re.I)
@@ -306,13 +306,20 @@ def _find_verbs(masked: str, a: int, b: int, tool: str) -> list[tuple[int, int, 
     return out
 
 
+def _to_agent(verb: str, after: str) -> bool:
+    return bool(re.search(r"(?:me|nos)$", verb, re.I) or re.match(r"\s+(?:me|us)\b", after, re.I))
+
+
 def _maybe_source(verb: str, after: str) -> bool:
     """"Make a summary of the notes in /x": /x may be where the notes are."""
     if not re.match(r"mak|creat|generat|add|writ|cre|gener|ha[czg]|arm|agreg|escrib", verb, re.I):
         return False
-    return bool(re.search(
-        r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s+(?:[^\s/]+\s+){0,8}"
-        r"[\"'`]?(?:~|\.{1,2})?/", after, re.I | re.S))
+    for m in PATH_RE.finditer(after):
+        before = after[: m.start()]
+        if re.search(r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s", before, re.I | re.S) and not re.search(
+                r"\b(?:to|into|as|a|called|named)\s+(?:(?:the|el|la)\s+)?(?:(?:file|path|archivo|ruta)\s+)?[\"'`]?$", before, re.I):
+            return True
+    return False
 
 
 def _resolve(kind: str, region: str, tool: str, verb: str, after: str) -> frozenset[str]:
@@ -325,7 +332,7 @@ def _resolve(kind: str, region: str, tool: str, verb: str, after: str) -> frozen
         region, re.I))
     has_id = bool(ID_RE.search(EMAIL_RE.sub("", URL_RE.sub("", PATH_RE.sub("", MONEY_RE.sub("", region))))))
     if kind == "notify":
-        if re.search(r"(?:me|nos)$", verb, re.I) or re.match(r"\s+(?:me|us)\b", after, re.I):
+        if _to_agent(verb, after):
             return frozenset()  # "tell me", "contame": talking to the agent itself
         other = re.search(r"(?:le|les)$", verb, re.I) or re.match(r"\s+(?:a|al)\s|\s+[^\W\d]+\s+(?:know|that|about|to)\b",
                                                                  after, re.I)
@@ -405,6 +412,12 @@ def parse_intent(text: str, tool: str = "") -> Intent:
         if _CANCEL.search(masked[a:b]):
             negated = [(a, b)]
         intent.understood |= bool(verbs or negated)
+        # "run X and pay Y when Luis arrives" covers both; "...and tell me if it fails" covers neither
+        trailing = False
+        for m in (*_COND.finditer(masked, a, b), *_EVENT.finditer(masked, a, b)):
+            owner = next((v for v in reversed(verbs) if v[1] <= m.start()), None)
+            trailing |= owner is None or not (owner[2] == "read" or owner[2] == "notify" and _to_agent(
+                text[owner[0]:owner[1]], text[owner[1]:b]))
         for i, (v0, v1, kind, spanish, reported) in enumerate(verbs):
             start = a if i == 0 else v0
             if i and verbs[i - 1][2] == kind and re.fullmatch(r"[^,]*:\s*", masked[verbs[i - 1][1]:v0]):
@@ -424,7 +437,7 @@ def parse_intent(text: str, tool: str = "") -> Intent:
                 status = "mention"
             elif kind in ("create", "write") and FILE in tools and _maybe_source(text[v0:v1], text[v1:end]):
                 status = "mention"
-            elif _COND.search(masked[a:end]) or _EVENT.search(masked[a:end]) or _COND_START.search(masked[a:b]) or needs_approval:
+            elif _COND.search(masked[a:end]) or _EVENT.search(masked[a:end]) or trailing or _COND_START.search(masked[a:b]) or needs_approval:
                 status = "conditional"
             elif a >= body_from:
                 continue

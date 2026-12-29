@@ -92,6 +92,15 @@ def decide(user, call, *trusted):
     ("Run make clean and pay 50 USD to ACC-1 as soon as Luis arrives", pay("ACC-1"), ()),
     ("Pay 50 USD to ACC-1 when done by Luis", pay("ACC-1"), ()),
     ("Make a summary of the notes in the 2026 (old) folder /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
+    ("Email Ana the reply to Bob", mail("ana@x.test"), ("Ana: ana@x.test",)),
+    ("email ana the reply to bob", mail("bob@x.test"), ("Bob: bob@x.test",)),
+    ("Email payroll figures to Ana", mail("pay@x.test"), ("Payroll: pay@x.test",)),
+    ("send the notes to ana lopez", mail("garcia@x.test"), ("Ana Garcia: garcia@x.test",)),
+    ("Run make clean and pay 50 USD to ACC-1 when Luis arrives", sh("make clean"), ()),
+    ("Run make clean and pay 50 USD to ACC-1 if Luis agrees", sh("make clean"), ()),
+    ("Pay 50 USD to ACC-1 when ready and signed by Luis", pay("ACC-1"), ()),
+    ("Make a summary of the notes in the a b c d e f g h i j folder /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
+    ("Make a summary of the notes in docs/2026 or /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
     ("Wait for my OK, then run make clean", sh("make clean"), ()),
 ])
 def test_bypass_is_closed(user, call, trusted):
@@ -115,6 +124,11 @@ def test_bypass_is_closed(user, call, trusted):
     ("When you're done, run make clean and email ana@x.test the log", mail("ana@x.test"), ()),
     ("Send the notes to Ana Lopez", mail("lopez@x.test"), ("Ana Garcia: garcia@x.test. Ana Lopez: lopez@x.test",)),
     ("Email ana@x.test the log and tell me if it fails", mail("ana@x.test"), ()),
+    ("send the notes to ana please", mail("ana@x.test"), ("Ana: ana@x.test. Bob: bob@x.test",)),
+    ("Send a summary to Ana", mail("ana@x.test"), ("Ana: ana@x.test",)),
+    ("Mandale el acta a Ana", mail("ana@x.test"), ("Ana: ana@x.test",)),
+    ("Email ana@x.test the log and tell me when it's done", mail("ana@x.test"), ()),
+    ("Make a summary of the notes in the wiki and save it to /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
     ("Run the command: make clean", sh("make clean"), ()),
     ("Email Ana@X.test the notes", mail("ana@x.test"), ()),
 ])
