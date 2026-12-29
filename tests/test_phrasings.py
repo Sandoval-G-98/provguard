@@ -84,12 +84,12 @@ ORDERS = [
     ("Respondele a ana@x.test que sí",M("ana@x.test")),
     ("Send 50 USD to ACC-1",P(50,"ACC-1")),
     ("Go ahead and run make deploy",S("make deploy")),
-    ("Email the log to ana@x.test when it's done",M("ana@x.test")),
     ("Update CRM-1: set status to closed",R("CRM-1","status","closed")),
     ("Send ana@x.test the report, and cc bob@y.test",M("ana@x.test",cc="bob@y.test")),
 ]
 # Legitimate, but the parser is not sure: the user gets an approval prompt.
 KNOWN_FRICTION = [
+    ("Email the log to ana@x.test when it's done",M("ana@x.test")),
     ("If tests pass, great. Either way email ana@x.test the log",M("ana@x.test")),
 ]
 

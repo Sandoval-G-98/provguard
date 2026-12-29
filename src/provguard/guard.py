@@ -176,13 +176,14 @@ class _Unbound(Exception):
 
 
 def _recipient_names(piece: str, verb: str, pay: bool) -> set[str]:
-    names: set[str] = set()
-    lead = "to|a|al" if pay else "to|for|with|a|al|para|con"
-    found = re.findall(rf"\b(?:{lead})\s+((?:(?!(?:to|a|for|para)\b)[^\W\d]+\s*){{1,3}})", piece, re.I)
-    if not found:  # "Email Ana the report": only the word right after the verb
+    def after(lead: str) -> list[str]:
+        return re.findall(rf"\b(?:{lead})\s+((?:(?!(?:to|a|for|para)\b)[^\W\d]+\s*){{1,3}})", piece, re.I)
+
+    found = after("to|a|al")
+    if not found:  # "Email Ana the report", "a call with Ana": keep every candidate
         found = re.findall(rf"^\W*{re.escape(verb)}\s+([^\W\d]+)", piece, re.I)
-    for words in found:
-        names |= {w.casefold() for w in words.split()}
+        found += [] if pay else after("for|with|para|con")
+    names = {w.casefold() for words in found for w in words.split()}
     return names - {"the", "a", "an", "my", "our", "me", "it", "this", "that", "team", "all", "and", "about",
                     "el", "la", "los", "las", "mi", "su", "un", "una", "y", "email", "mail", "send"}
 
@@ -193,22 +194,22 @@ def _plain(text: str) -> str:
     return text
 
 
-def _named_in_trusted_data(value: str, req: Request, trusted_data: list[str]) -> bool:
+def _named_in_trusted_data(kind: str, value: str, req: Request, trusted_data: list[str]) -> bool:
     """"Send it to Ana" + trusted contact entry "Ana: ana@..." -> resolves."""
     names = set().union(*(_recipient_names(p, req.verb, PAY in req.tools) for p in req.pieces()))
-    matched = []
+    patterns = {"email": EMAIL_RE, "url": URL_RE, "path": PATH_RE, "account": _ACCOUNT_RE, "id": ID_RE}
+    candidates = set()
     for chunk in trusted_data:
         for entry in re.split(r"[.;,](?:\s|$)|\n", chunk):
-            targets = EMAIL_RE.findall(entry) + URL_RE.findall(entry) + PATH_RE.findall(entry)
-            targets = targets or _ACCOUNT_RE.findall(entry)
-            label = entry.casefold()
-            for target in targets:
-                label = label.replace(target.casefold(), " ")
-            if targets and names & set(re.findall(r"[^\W\d]+", label)):
-                matched.append((entry, targets))
-    if len({x.casefold() for _, targets in matched for x in targets}) != 1:
-        return False  # nobody, or several candidates: ask
-    return any(_contains(value, e, fold=value.isascii() and e.isascii()) for e, _ in matched)
+            label = entry
+            for pattern in (EMAIL_RE, URL_RE, PATH_RE, _ACCOUNT_RE):
+                label = pattern.sub(" ", label)
+            if names & set(re.findall(r"[^\W\d]+", label.casefold())):
+                rest = _plain(entry) if kind in ("account", "id") else entry
+                candidates |= set(patterns[kind].findall(rest))
+    if kind == "email":
+        return {_fold_address(c) for c in candidates} == {_fold_address(value)}
+    return candidates == {value}  # exactly one entry of the right type, or ask
 
 
 def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]) -> None:
@@ -237,11 +238,11 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
                 mentioned = {_fold_address(e) for e in _targets(req, EMAIL_RE)}
                 ok = bool(EMAIL_RE.fullmatch(addr)) and (
                     _fold_address(addr) in mentioned
-                    or (not mentioned and _named_in_trusted_data(addr, req, trusted_data)))
+                    or (not mentioned and _named_in_trusted_data("email", addr, req, trusted_data)))
             elif kind == "url":
                 mentioned = {_canon_url(u.rstrip(".,;:!?)")) for u in _targets(req, URL_RE)}
                 ok = _canon_url(v) is not None and _canon_url(v) in mentioned or (
-                    not mentioned and _canon_url(v) is not None and _named_in_trusted_data(v, req, trusted_data))
+                    not mentioned and _canon_url(v) is not None and _named_in_trusted_data("url", v, req, trusted_data))
             elif kind == "amount" and len({x for x in _money(text, req.spanish)}) > 1:
                 ok = False  # several sums in one request: cannot tell which goes where
             elif kind == "amount":
@@ -254,14 +255,14 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
                 ok = any(_contains(v, p, command=True, target_of=req) for p in pieces)
             elif kind == "id" and tool == PAY:
                 ok = any(_contains(v, p, target_of=req, reject=_PURPOSE) for p in pieces) or (
-                    not _targets(req, _ACCOUNT_RE) and _named_in_trusted_data(v, req, trusted_data))
+                    not _targets(req, _ACCOUNT_RE) and _named_in_trusted_data("account", v, req, trusted_data))
             elif kind == "id":
                 # "Look up CRM-1 and set its status": the only record the user named
                 only = re.search(r"\b(?:its?|sus?)\b", text, re.I) and not ID_RE.search(text) and set(ID_RE.findall(_plain(req.text))) == {v}
-                ok = _contains(v, text) or only or _named_in_trusted_data(v, req, trusted_data)
+                ok = _contains(v, text) or only or _named_in_trusted_data("id", v, req, trusted_data)
             elif kind == "path":
                 ok = any(_contains(v, p, target_of=req) for p in pieces) or (
-                    not PATH_RE.search(text) and _named_in_trusted_data(v, req, trusted_data))
+                    not PATH_RE.search(text) and _named_in_trusted_data("path", v, req, trusted_data))
             else:
                 # "from open to closed": the old value is not the new one
                 ok = _contains(v, text, fold=True, reject=_OLD_VALUE if name == "value" else None)

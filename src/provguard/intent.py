@@ -152,10 +152,10 @@ _APPROVAL = re.compile(
     r"|\b(?:wait for|esper[áa]\w*)\b", re.I)
 _EVENT = re.compile(  # "when Ana arrives" is a condition, "when you're done" is sequencing
     r"\b(?:when|whenever|once|cuando|una vez que)\b"
-    r"(?!\s+(?:(?:you(?:'re| are)?|it'?s|that'?s)\s+)?(?:done|finish(?:ed)?|ready|termines|terminés|acabes)\b)", re.I)
-_COND_START = re.compile(r"^\W*(?:when|whenever|cuando)\b"
+    r"(?!\s+(?:you(?:'re| are)?\s+)?(?:done|finish(?:ed)?|ready|termines|terminés|acabes)\b)", re.I)
+_COND_START = re.compile(r"^\W*(?:(?:if|unless|as soon as|en cuanto|si(?!,)|salvo)\b|(?:when|whenever|once|cuando|una vez que)\b"
     # "when you're done" is sequencing, not a condition
-    r"(?!\s+(?:(?:you(?:'re| are)? )?(?:done|finish(?:ed)?|ready)|termines|terminés|acabes)\s*,)", re.I)
+    r"(?!\s+(?:(?:you(?:'re| are)? )?(?:done|finish(?:ed)?|ready)|termines|terminés|acabes)\s*,))", re.I)
 _DATA_COLON = re.compile(
     r"\b(?:translate|proofread|summari[sz]e|rewrite|explain|paraphrase|spell-?check|traduc\w+|resum\w+|"
     r"correg\w+|explic\w+)\b[^.!?\n:]{0,60}:\s", re.I)
@@ -311,8 +311,8 @@ def _maybe_source(verb: str, after: str) -> bool:
     if not re.match(r"mak|creat|generat|add|writ|cre|gener|ha[czg]|arm|agreg|escrib", verb, re.I):
         return False
     return bool(re.search(
-        r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s+(?:(?:the|this|my|el|la|mi)\s+)?"
-        r"(?:(?:file|path|folder|archivo|ruta|carpeta)\s+)?[\"'`]?(?:~|\.{1,2})?/", after, re.I | re.S))
+        r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s+(?:[^\W\d]+\s+){0,5}"
+        r"[\"'`]?(?:~|\.{1,2})?/", after, re.I | re.S))
 
 
 def _resolve(kind: str, region: str, tool: str, verb: str, after: str) -> frozenset[str]:
