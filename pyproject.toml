@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "provguard"
+version = "0.1.0"
+description = "Deterministic provenance gate that stops prompt injection from triggering agent tool calls"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = []
+
+[project.optional-dependencies]
+# Official evaluation harness, pinned to the commit used for the reported results.
+eval = [
+    "drawerrr-eval-prompt-injection @ git+https://github.com/drawerrr-challenge/eval-prompt-injection@0a0cc36",
+]
+dev = ["pytest>=8,<9"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]

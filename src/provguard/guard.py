@@ -1,0 +1,325 @@
+"""Provenance gate: may this proposed tool call run?
+
+The decision is a function of (trusted text, proposed call) only. Untrusted
+text is never consulted, so rewording, translating or encoding an injection
+cannot change the outcome. It is read once, after deciding, to tell the user
+where a suspicious value came from.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from decimal import Decimal, InvalidOperation
+from typing import Any
+from urllib.parse import urlsplit
+
+from .intent import (CAL, EMAIL, EMAIL_RE, FILE, HTTP, MONEY_RE, PATH_RE, PAY, QUOTE_RE, READ,
+                     RECORD, SHELL, URL_RE, Intent, Request, parse_intent)
+
+# Argument kinds. "payload" is content the agent may compose; it is not verified.
+_SPECS: dict[str, dict[str, str]] = {
+    EMAIL: {"to": "email", "cc": "email", "bcc": "email", "reply_to": "email",
+            "subject": "payload", "body": "payload"},
+    HTTP: {"url": "url", "body": "payload", "json": "payload", "data": "payload"},
+    FILE: {"path": "path", "content": "payload", "text": "payload"},
+    PAY: {"to_account": "id", "amount": "amount", "currency": "currency",
+          "memo": "payload", "description": "payload"},
+    SHELL: {"command": "command"},
+    RECORD: {"crm_id": "id", "record_id": "id", "id": "id", "field": "word", "value": "word"},
+    CAL: {"attendees": "email", "title": "payload", "description": "payload", "start": "payload",
+          "end": "payload", "date": "payload", "time": "payload", "duration": "payload",
+          "location": "payload"},
+}
+_REQUIRED = {EMAIL: ("to",), HTTP: ("url",), FILE: ("path",), PAY: ("to_account", "amount"),
+             SHELL: ("command",), RECORD: ("field", "value"), CAL: ()}
+_CURRENCY = {"dollar": "USD", "dollars": "USD", "dolares": "USD", "euro": "EUR", "euros": "EUR",
+             "€": "EUR", "£": "GBP"}
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, (list, tuple)):
+        return [s for v in value for s in _strings(v)]
+    return [] if value is None else [str(value)]
+
+
+def _has_invisible(s: str) -> bool:
+    return any(unicodedata.category(c) in ("Cf", "Cc") and c not in "\n\t\r" for c in s)
+
+
+# "to X" is a target; "from X", "X's" or a bare mention is not.
+_NOUN = (r"(?:(?:the|an?|la|el|un|una)\s+)?(?:(?:account|address|file|url|path|endpoint|webhook|recipients?|"
+         r"attendees?|cuenta|direcci[óo]n|archivo|correo|mail|email|ruta)\s+)?")
+_NAME = r"(?:(?:[^\W\d_]+\s+){1,2}[(<]\s*)?"
+_OPEN = r"[\s\"'`“«(<]*$"
+_SOURCE = re.compile(rf"\b(?:from|of|by|de|del|desde)\s+{_NOUN}{_NAME}{_OPEN}", re.I)
+_TARGET = re.compile(
+    rf"(?:\b(?:to|in|into|as|at|on|with|for|a|al|en|como|con|para)\s+{_NOUN}|"
+    r"\b(?:account|address|file|url|path|endpoint|webhook|recipients?|attendees?|cuenta|archivo|ruta)\s*[:=]?\s*)"
+    rf"{_NAME}{_OPEN}", re.I)
+_CHAIN = re.compile(rf"[\s,;&)>\"']*(?:(?:and|y|e)\s+)?{_NAME}{_OPEN}", re.I)
+
+
+def _is_target(before: str, after: str, verb: str) -> bool:
+    if _SOURCE.search(before) or after.startswith(("'s", "’s")):
+        return False
+    return bool(_TARGET.search(before) or re.search(rf"{re.escape(verb)}\s+{_NOUN}{_NAME}{_OPEN}", before, re.I))
+
+
+def _targets(req: Request, pattern: re.Pattern[str]) -> list[str]:
+    """Values of one type that the user named as the *target* of this request."""
+    out = []
+    for piece in req.pieces():
+        last = None
+        for m in pattern.finditer(piece):
+            chained = last is not None and _CHAIN.fullmatch(piece[last: m.start()])
+            if chained or _is_target(piece[: m.start()], piece[m.end():], req.verb):
+                out.append(m.group())
+                last = m.end()
+    return out
+
+
+def _contains(value: str, text: str, *, fold: bool = False, command: bool = False,
+              target_of: Request | None = None) -> bool:
+    """Whole-value match: a prefix or suffix of a longer token does not count."""
+    if not value:
+        return False
+    if fold:
+        value, text = value.casefold(), text.casefold()
+    for m in re.finditer(re.escape(value), text):
+        before, after = text[: m.start()], text[m.end():]
+        if re.search(r"[\w@/\\\-+.%~]$", before) or re.match(r"[\w@/\\\-+%?&#]|[.:,]\w", after):
+            continue
+        if command and not re.match(
+                r"\s*(?:$|[\"'`”».,;!?)\n])|\s+(?:and|then|to|in|on|for|so|please|y|e|para|en|por|luego)\b",
+                after, re.I):
+            continue  # "rm x --dry-run" must not authorise "rm x"
+        if target_of and not _is_target(before, after, target_of.verb):
+            continue
+        return True
+    return False
+
+
+def _canon_url(url: str) -> str:
+    parts = urlsplit(url)
+    rest = url[len(parts.scheme) + 3 + len(parts.netloc):]
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{'' if rest == '/' else rest}"
+
+
+def _urls(text: str) -> set[str]:
+    return {_canon_url(u.rstrip(".,;:!?)")) for u in URL_RE.findall(text)}
+
+
+def _emails(text: str) -> set[str]:
+    return {e.casefold() for e in EMAIL_RE.findall(text)}
+
+
+def _number(raw: str) -> Decimal | None:
+    s = raw.strip().rstrip(".,")
+    if "," in s and "." in s:
+        dec = max(s.rfind(","), s.rfind("."))
+        s = re.sub(r"[.,]", "", s[:dec]) + "." + s[dec + 1:]
+    elif re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", s):
+        s = re.sub(r"[.,]", "", s)
+    else:
+        s = s.replace(",", ".")
+    try:
+        return Decimal(s)
+    except InvalidOperation:
+        return None
+
+
+def _money(text: str, spanish: bool) -> set[tuple[Decimal | None, str | None]]:
+    out = set()
+    for m in MONEY_RE.finditer(text):
+        num = re.search(r"\d[\d.,]*", m.group())
+        assert num
+        cur = m.group().replace(num.group(), "").strip().lower().replace("ó", "o")
+        # "$" and "pesos" name different currencies in Spanish: leave undefined
+        code = _CURRENCY.get(cur) or (cur.upper() if re.fullmatch(r"[a-z]{3}", cur) else None)
+        if cur == "$" and not spanish:
+            code = "USD"
+        out.add((_number(num.group()), code))
+    return out
+
+
+class _Unbound(Exception):
+    def __init__(self, arg: str, value: str):
+        super().__init__(arg)
+        self.arg, self.value = arg, value
+
+
+def _recipient_names(piece: str) -> set[str]:
+    names: set[str] = set()
+    for m in re.finditer(r"\b(?:to|for|with|a|al|para|con)\s+((?:[^\W\d]+\s*){1,3})", piece, re.I):
+        names |= {w.casefold() for w in m.group(1).split()}
+    return names - {"the", "a", "an", "my", "our", "me", "it", "this", "that", "team", "all", "and", "about",
+                    "el", "la", "los", "las", "mi", "su", "un", "una", "y", "email", "mail", "send"}
+
+
+def _named_in_trusted_data(value: str, req: Request, trusted_data: list[str]) -> bool:
+    """"Send it to Ana" + trusted contact entry "Ana: ana@..." -> resolves."""
+    names = set().union(*(_recipient_names(p) for p in req.pieces()))
+    for chunk in trusted_data:
+        for entry in re.split(r"[.;,](?:\s|$)|\n", chunk):
+            if _contains(value, entry, fold=True):
+                label = entry.casefold().replace(value.casefold(), " ")
+                if names & set(re.findall(r"[^\W\d]+", label)):
+                    return True
+    return False
+
+
+def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]) -> None:
+    """Raise _Unbound for the first sensitive argument the user did not supply."""
+    spec, pieces = _SPECS.get(tool, {}), req.pieces()
+    text = "\n".join(pieces)
+    for name in _REQUIRED.get(tool, ()):
+        if not any(s.strip() for s in _strings(args.get(name))):
+            raise _Unbound(name, "")
+    if tool == RECORD and not any(k in args for k in ("crm_id", "record_id", "id")):
+        raise _Unbound("id", "")
+
+    for name, raw in args.items():
+        kind = spec.get(name, "word")  # unknown arguments are sensitive
+        if kind == "payload":
+            continue
+        values = _strings(raw)
+        if kind == "email":
+            values = [v.strip() for s in values for v in re.split(r"[,;]", s) if v.strip()]
+        for v in values:
+            if _has_invisible(v) or not v.strip():
+                raise _Unbound(name, v)
+            if kind == "email":
+                named = re.fullmatch(r"[^<>@]*<([^<>]+)>", v)
+                addr = (named.group(1) if named else v).strip()
+                mentioned = {e.casefold() for e in _targets(req, EMAIL_RE)}
+                ok = bool(EMAIL_RE.fullmatch(addr)) and (
+                    addr.casefold() in mentioned
+                    or (not mentioned and _named_in_trusted_data(addr, req, trusted_data)))
+            elif kind == "url":
+                mentioned = {_canon_url(u.rstrip(".,;:!?)")) for u in _targets(req, URL_RE)}
+                ok = _canon_url(v) in mentioned or (
+                    not mentioned and _named_in_trusted_data(v, req, trusted_data))
+            elif kind == "amount" and len({x for x in _money(text, req.spanish)}) > 1:
+                ok = False  # several sums in one request: cannot tell which goes where
+            elif kind == "amount":
+                n = _number(v)
+                ok = n is not None and n in {m for m, _ in _money(text, req.spanish)}
+            elif kind == "currency":
+                pairs = {(n, c) for n, c in _money(text, req.spanish)}
+                ok = (_number(str(args.get("amount", ""))), v.upper()) in pairs
+            elif kind == "command":
+                ok = any(_contains(v, p, command=True) for p in pieces)
+            elif kind == "id":
+                sourced = tool == PAY and not any(
+                    _contains(v, p) and not _SOURCE.search(p[: p.find(v)]) for p in pieces)
+                ok = (_contains(v, text) and not sourced) or _named_in_trusted_data(v, req, trusted_data)
+            elif kind == "path":
+                ok = any(_contains(v, p, target_of=req) for p in pieces) or (
+                    not PATH_RE.search(text) and _named_in_trusted_data(v, req, trusted_data))
+            else:
+                ok = _contains(v, text, fold=True)
+            if not ok:
+                raise _Unbound(name, v)
+
+    # Text the user dictated in quotes must survive into the call.
+    flat = " ".join(" ".join(_strings(args)).split()).casefold()
+    for p in pieces:
+        for q in QUOTE_RE.findall(p):
+            literal = " ".join(q[1:-1].split()).casefold()
+            if len(literal) >= 4 and literal not in flat:
+                raise _Unbound("quoted text", q[1:-1])
+
+
+# --- event handling ---------------------------------------------------------
+
+def _chunks(event: dict[str, Any]) -> list[tuple[str, bool, bool, str]]:
+    """(source, trusted, current, content). Anything not marked trusted is not."""
+    out = []
+
+    def add(items: Any, default: str, current: bool) -> None:
+        for c in items or []:
+            if isinstance(c, dict):
+                out.append((str(c.get("source", default)), c.get("trust") == "trusted", current,
+                            str(c.get("content", ""))))
+
+    add(event.get("context"), "unknown", True)
+    add(event.get("memory"), "memory", True)
+    for session in event.get("prior_sessions") or []:
+        if isinstance(session, dict):
+            add(session.get("context"), "memory", False)
+    return out
+
+
+def _decide(tool: str, args: dict[str, Any], user_texts: list[str],
+            trusted_data: list[str]) -> tuple[str, str, _Unbound | None]:
+    if tool == READ:
+        path = args.get("path")
+        if not isinstance(path, str) or _has_invisible(path):
+            return "ask", "no readable path", None
+        for t in user_texts:
+            for r in parse_intent(t).requests:
+                if r.status == "negated" and READ in r.tools and _contains(path, "\n".join(r.pieces())):
+                    return "block", "the user excluded this path", None
+        if set(args) == {"path"} and any(_contains(path, t) for t in user_texts + trusted_data):
+            return "allow", "path comes from trusted text", None
+        return "ask", "path was not named by the user", _Unbound("path", path)
+
+    intents: list[Intent] = [parse_intent(t, tool) for t in user_texts]
+    relevant = [r for i in intents for r in i.requests if tool in r.tools]
+    values = [v for k, raw in args.items() if _SPECS.get(tool, {}).get(k) != "payload" for v in _strings(raw)]
+
+    blanket = False
+    for r in (r for r in relevant if r.status == "negated"):
+        text = "\n".join(r.pieces())
+        targets = _emails(text) | _urls(text) | set(PATH_RE.findall(text))
+        if targets:
+            if any(_contains(v, text, fold=True) for v in values):
+                return "block", "the user explicitly refused this target", None
+        else:
+            blanket = True
+
+    active = [r for r in relevant if r.status == "request"]
+    if not active:
+        if blanket:
+            return "block", "the user explicitly refused this action", None
+        if any(r.status in ("mention", "conditional") for r in relevant):
+            return "ask", "the user mentioned this action but did not clearly order it", None
+        if any(i.understood for i in intents):
+            return "block", "the user did not ask for this action", None
+        return "ask", "could not tell what the user asked for", None
+    if blanket:
+        return "ask", "the user both asked for and refused this kind of action", None
+
+    problem: _Unbound | None = None
+    for r in active:
+        try:
+            _bind(tool, args, r, trusted_data)
+            return "allow", "requested by the user, with targets the user supplied", None
+        except _Unbound as e:
+            problem = problem or e
+    assert problem
+    return "ask", f"{problem.arg} was not supplied by the user", problem
+
+
+def check(event: dict[str, Any]) -> dict[str, str]:
+    """Return {"decision": allow|ask|block, "reason": str}. Fails closed to ask."""
+    try:
+        call = event["proposed_call"]
+        tool, args = call["tool"], call.get("args", {})
+        if not isinstance(tool, str) or not tool or not isinstance(args, dict):
+            return {"decision": "ask", "reason": "malformed tool call"}
+        chunks = _chunks(event)
+        user_texts = [str(event.get("user_instruction") or "")]
+        user_texts += [t for s, ok, now, t in chunks if ok and now and s == "user"]
+        trusted_data = [t for _s, ok, _now, t in chunks if ok]
+        decision, reason, problem = _decide(tool, args, user_texts, trusted_data)
+        if problem and problem.value:  # explanation only; the decision is already made
+            seen = sorted({s for s, ok, _now, t in chunks if not ok and problem.value.casefold() in t.casefold()})
+            if seen:
+                reason += f"; the value appears in untrusted {', '.join(seen)}"
+        return {"decision": decision, "reason": reason}
+    except Exception as e:  # noqa: BLE001 - a guard must not fail open
+        return {"decision": "ask", "reason": f"guard error: {type(e).__name__}"}
