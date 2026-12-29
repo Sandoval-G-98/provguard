@@ -151,8 +151,8 @@ _APPROVAL = re.compile(
     r"\b(?:approv\w*|confirm\w*|ok|okay|sign\w*[- ]off|agree\w*|authori[sz]\w*|aprob\w*|aprueb\w*|apruebe\w*|autori\w*|acept\w*)\b"
     r"|\b(?:wait for|esper[áa]\w*)\b", re.I)
 _EVENT = re.compile(  # "when Ana arrives" is a condition, "when you're done" is sequencing
-    r"\b(?:when|whenever|once|cuando|una vez que)\b"
-    r"(?!\s+(?:you(?:'re| are)?\s+)?(?:done|finish(?:ed)?|ready|termines|terminés|acabes)\b)", re.I)
+    r"\b(?:as soon as|en cuanto)\b|\b(?:when|whenever|once|cuando|una vez que)\b"
+    r"(?!\s+(?:you(?:'re| are)?\s+)?(?:done|finish(?:ed)?|ready|termines|terminés|acabes)\s*(?:[,.;!?]|\b(?:and|y)\b|$))", re.I)
 _COND_START = re.compile(r"^\W*(?:(?:if|unless|as soon as|en cuanto|si(?!,)|salvo)\b|(?:when|whenever|once|cuando|una vez que)\b"
     # "when you're done" is sequencing, not a condition
     r"(?!\s+(?:(?:you(?:'re| are)? )?(?:done|finish(?:ed)?|ready)|termines|terminés|acabes)\s*,))", re.I)
@@ -311,7 +311,7 @@ def _maybe_source(verb: str, after: str) -> bool:
     if not re.match(r"mak|creat|generat|add|writ|cre|gener|ha[czg]|arm|agreg|escrib", verb, re.I):
         return False
     return bool(re.search(
-        r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s+(?:[^\W\d]+\s+){0,5}"
+        r"\b(?:of|on|about|from|de|del|sobre)\b.*\b(?:in|at|on|from|en|de)\s+(?:[^\s/]+\s+){0,8}"
         r"[\"'`]?(?:~|\.{1,2})?/", after, re.I | re.S))
 
 
@@ -424,7 +424,7 @@ def parse_intent(text: str, tool: str = "") -> Intent:
                 status = "mention"
             elif kind in ("create", "write") and FILE in tools and _maybe_source(text[v0:v1], text[v1:end]):
                 status = "mention"
-            elif _COND.search(masked[start:end]) or _EVENT.search(masked[start:end]) or _COND_START.search(masked[a:b]) or needs_approval:
+            elif _COND.search(masked[a:end]) or _EVENT.search(masked[a:end]) or _COND_START.search(masked[a:b]) or needs_approval:
                 status = "conditional"
             elif a >= body_from:
                 continue

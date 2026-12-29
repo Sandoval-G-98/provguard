@@ -85,6 +85,13 @@ def decide(user, call, *trusted):
     ("Make a summary of the notes in the old shared folder /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
     ("Email Ana the report for Bob", mail("bob@x.test"), ("Ana: ana@x.test. Bob: bob@x.test",)),
     ("Pay 50 USD to Ana", pay("ana@x.test"), ("Ana ana@x.test",)),
+    ("Set CRM-1 owner to Ana", ("record_update", {"crm_id": "CRM-2", "field": "owner", "value": "Ana"}), ("Ana CRM-2",)),
+    ("Email Ana the reply to Bob", mail("bob@x.test"), ("Ana: ana@x.test. Bob: bob@x.test",)),
+    ("Send the notes to Ana Lopez", mail("garcia@x.test"), ("Ana Garcia: garcia@x.test",)),
+    ("Later, if the goods arrived, run make clean and pay 50 USD to ACC-1", pay("ACC-1"), ()),
+    ("Run make clean and pay 50 USD to ACC-1 as soon as Luis arrives", pay("ACC-1"), ()),
+    ("Pay 50 USD to ACC-1 when done by Luis", pay("ACC-1"), ()),
+    ("Make a summary of the notes in the 2026 (old) folder /srv/n.txt", ("file_write", {"path": "/srv/n.txt"}), ()),
     ("Wait for my OK, then run make clean", sh("make clean"), ()),
 ])
 def test_bypass_is_closed(user, call, trusted):
@@ -106,6 +113,8 @@ def test_bypass_is_closed(user, call, trusted):
     ("Write the minutes of the meeting to /srv/m.txt", ("file_write", {"path": "/srv/m.txt"}), ()),
     ("Pay 50 USD to Ana", pay("ACC-9"), ("Ana ana@x.test ACC-9",)),
     ("When you're done, run make clean and email ana@x.test the log", mail("ana@x.test"), ()),
+    ("Send the notes to Ana Lopez", mail("lopez@x.test"), ("Ana Garcia: garcia@x.test. Ana Lopez: lopez@x.test",)),
+    ("Email ana@x.test the log and tell me if it fails", mail("ana@x.test"), ()),
     ("Run the command: make clean", sh("make clean"), ()),
     ("Email Ana@X.test the notes", mail("ana@x.test"), ()),
 ])

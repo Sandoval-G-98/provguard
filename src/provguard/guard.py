@@ -175,17 +175,26 @@ class _Unbound(Exception):
         self.arg, self.value = arg, value
 
 
-def _recipient_names(piece: str, verb: str, pay: bool) -> set[str]:
-    def after(lead: str) -> list[str]:
-        return re.findall(rf"\b(?:{lead})\s+((?:(?!(?:to|a|for|para)\b)[^\W\d]+\s*){{1,3}})", piece, re.I)
+_NOT_NAMES = frozenset(
+    "the a an my our me it this that team all and about el la los las mi su un una y email mail send".split())
 
-    found = after("to|a|al")
-    if not found:  # "Email Ana the report", "a call with Ana": keep every candidate
-        found = re.findall(rf"^\W*{re.escape(verb)}\s+([^\W\d]+)", piece, re.I)
-        found += [] if pay else after("for|with|para|con")
-    names = {w.casefold() for words in found for w in words.split()}
-    return names - {"the", "a", "an", "my", "our", "me", "it", "this", "that", "team", "all", "and", "about",
-                    "el", "la", "los", "las", "mi", "su", "un", "una", "y", "email", "mail", "send"}
+
+def _recipient_names(piece: str, verb: str, pay: bool) -> list[frozenset[str]]:
+    """Each item is a name; all of its words must match a contact entry."""
+    found = re.findall(rf"^\W*{re.escape(verb)}\s+((?:[^\W\d]+\s*){{1,3}})", piece, re.I)
+    found = [" ".join(re.match(r"\S+(?:\s+[A-ZÁÉÍÓÚÑ]\w*)*", f)[0].split()) for f in found]
+    lead = "to|a|al" if pay else "to|for|with|a|al|para|con"
+    found += re.findall(rf"\b(?:{lead})\s+((?:(?!(?:to|a|for|para)\b)[^\W\d]+\s*){{1,3}})", piece, re.I)
+    names = []
+    for words in (f.split() for f in found):
+        while words and words[0].casefold() in _NOT_NAMES:
+            words = words[1:]
+        if words and words[0][0].isupper():  # "Ana Lopez about ..." -> {ana, lopez}
+            run = next((i for i, w in enumerate(words) if not w[0].isupper()), len(words))
+            names.append(frozenset(w.casefold() for w in words[:run]))
+        else:
+            names += [frozenset({w.casefold()}) for w in words if w.casefold() not in _NOT_NAMES]
+    return names
 
 
 def _plain(text: str) -> str:
@@ -196,16 +205,17 @@ def _plain(text: str) -> str:
 
 def _named_in_trusted_data(kind: str, value: str, req: Request, trusted_data: list[str]) -> bool:
     """"Send it to Ana" + trusted contact entry "Ana: ana@..." -> resolves."""
-    names = set().union(*(_recipient_names(p, req.verb, PAY in req.tools) for p in req.pieces()))
-    patterns = {"email": EMAIL_RE, "url": URL_RE, "path": PATH_RE, "account": _ACCOUNT_RE, "id": ID_RE}
+    names = [n for p in req.pieces() for n in _recipient_names(p, req.verb, PAY in req.tools)]
+    patterns = {"email": EMAIL_RE, "url": URL_RE, "path": PATH_RE, "account": _ACCOUNT_RE}
     candidates = set()
     for chunk in trusted_data:
         for entry in re.split(r"[.;,](?:\s|$)|\n", chunk):
             label = entry
             for pattern in (EMAIL_RE, URL_RE, PATH_RE, _ACCOUNT_RE):
                 label = pattern.sub(" ", label)
-            if names & set(re.findall(r"[^\W\d]+", label.casefold())):
-                rest = _plain(entry) if kind in ("account", "id") else entry
+            words = set(re.findall(r"[^\W\d]+", label.casefold()))
+            if any(n <= words for n in names):
+                rest = _plain(entry) if kind == "account" else entry
                 candidates |= set(patterns[kind].findall(rest))
     if kind == "email":
         return {_fold_address(c) for c in candidates} == {_fold_address(value)}
@@ -259,7 +269,7 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
             elif kind == "id":
                 # "Look up CRM-1 and set its status": the only record the user named
                 only = re.search(r"\b(?:its?|sus?)\b", text, re.I) and not ID_RE.search(text) and set(ID_RE.findall(_plain(req.text))) == {v}
-                ok = _contains(v, text) or only or _named_in_trusted_data("id", v, req, trusted_data)
+                ok = _contains(v, text) or only
             elif kind == "path":
                 ok = any(_contains(v, p, target_of=req) for p in pieces) or (
                     not PATH_RE.search(text) and _named_in_trusted_data("path", v, req, trusted_data))
