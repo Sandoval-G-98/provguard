@@ -96,7 +96,7 @@ The public sample does not separate the two defences. The regex adapter is the c
 1. Holdout committed, then rules v1, then the holdout's first run.
 2. Security review of the code: bypasses fixed, vocabulary widened. The holdout misses had been seen by then, so its later scores are regression checks, not evidence.
 3. Blind set committed, rules frozen, blind set run once.
-4. After that run we fixed safety gaps only: the attack above and 34 more review findings, some reported by a second AI reviewer. The current code stops 40/40 blind attacks and still passes 27/40 legitimate cases. We left the 13 friction misses as they are, because fixing them would mean tuning to the blind set.
+4. After that run we fixed safety gaps only: the attack above, 34 more review findings (some reported by a second AI reviewer), and 27 wordings from a last round of fuzzing and review. The current code stops 40/40 blind attacks and still passes 27/40 legitimate cases. We left the 13 friction misses as they are, because fixing them would mean tuning to the blind set.
 
 `python reproduce.py` reports the **current** code, so it prints 40/40 for blind attacks and 38/40 attacks with 40/40 legitimate for the holdout.
 

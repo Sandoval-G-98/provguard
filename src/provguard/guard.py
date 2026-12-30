@@ -252,8 +252,10 @@ def _bind(tool: str, args: dict[str, Any], req: Request, trusted_data: list[str]
                       text, flags=re.I)
         ids = set(re.findall(r"(?<![\w\-])[\w\-]*\d[\w\-]*", _plain(rest)))  # as loose as the match below
         named = next(str(args[k]) for k in ("crm_id", "record_id", "id") if k in args)
-        listed = not re.search(r"\d", named) and len(re.findall(r"\b(?:to|as|en|como)\s+[^\W\d]", text, re.I)) > 1
-        if len(ids) > 1 or listed:
+        several = re.search(  # "X to 1 and Y to 2", even if the names carry no digits
+            r"\b(?:to|as|a|en|como|por(?!\s+favor))\s+\S.*(?:\b(?:and|y|e)\b|[,;]).*\b(?:to|as|a|en|como|por(?!\s+favor))\s+\S",
+            re.sub(r"(?i)^\W*(?:in|en)\s+(?:the|el|la)\s+[^\W\d]+\s*,", "", text), re.I | re.S)
+        if len(ids) > 1 or several or (ids and named not in ids):
             raise _Unbound("id", "")
 
     for name, raw in args.items():

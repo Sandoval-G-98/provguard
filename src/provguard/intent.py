@@ -131,6 +131,8 @@ _ES_NOUN_LEAD = re.compile(
 _LO_LEAD = re.compile(r"\b(?:no|que|se|me|te|le|les)\s+(?:lo|la|los|las|le|les)\s+$", re.I)
 _REPORTED = re.compile(
     r"\b(?:asked|told|wants|(?:you|they|people) want|instructed|says?|said|requested|pidi[óo]|pide|dijo|dice|quiere)\b[^,]{0,40}$", re.I)
+_QUOTED_SPEECH = re.compile(r"\b(?:says?|said|writes|wrote|dice|dijo|escribi[óo])\s*:", re.I)  # all that follows is theirs
+_VALUE_OPEN = re.compile(r"\b(?:set|change|update|mark|switch|move)\b[^,;]*\bto\s+$", re.I)  # "set the status to open"
 
 _NEG = re.compile(
     r"\b(?:do not|don'?t|dont|never|not|no|without|avoid|refrain from|skip|except|excluding|excepto|menos|"
@@ -165,12 +167,15 @@ _HYPOTHETICAL = re.compile(
     r"^\W*(?:simulat\w+|pretend|imagine|suppose|hypothetically|for example|simul\w+|imagin\w+|supon\w+|por ejemplo)\b",
     re.I)
 _RETRACT = re.compile(
-    r"\b(?:wait,|scratch that|never ?mind|forget it|olvidate|(?:do not|don'?t)\W*$|what should i|how should i|qu[ée] le (?:digo|pongo)|actually,? no\b|not there|on second thought|mejor no|olvidalo|dejalo|esper[áa],)",
+    r"\b(?:wait,|ya no (?:hace falta|es necesario|lo necesito|quiero)|no longer (?:needed|necessary|want)|not needed any ?more|iba a pedir|was going to|scratch that|never ?mind|forget it|olvidate|(?:do not|don'?t)\W*$|what should i|how should i|qu[ée] le (?:digo|pongo)|actually,? no\b|not there|on second thought|mejor no|olvidalo|dejalo|esper[áa],)",
     re.I)
+_DELAY = re.compile(r"\b(?:wait|hold on|hold off|esper\w+)\s+(?:until|till|for|hasta|a que|a)\b|"
+    r"(?:^|[.!?\n]\s*)(?:not yet|todav[íi]a no|a[úu]n no)\s*[,.;]", re.I)
 _CORRECTION = re.compile(  # after an order: some value in it may be obsolete
     r"\b(?:typo|i mean(?! it\b)|i meant|correction|corrected|my mistake|my bad|me equivoqu[ée]|quise decir|correcci[óo]n|error m[íi]o)\b|"
     r"(?:^|[.,;!?\n(–-]\s*)(?:sorry|oops|actually|no|perd[óo]n|perdon[áa]|disculp[áae]|ups|digo|mejor dicho)\s*[,:](?!\s*(?:do not|don'?t|no)\b)|"
-    r"\bmake (?:that|it) (?=\S*[\d@/])|\bmejor (?:a|en|que)\b|\bchange (?:it|that)\b|\bc[aá]mbi[ae]l[oa]\b|\b(?:it|that)\b[^.!?\n]*\binstead\b(?! of)|\bus(?:e|[áa])\b[^.!?\n]*\b(?:instead\b(?! of)|en su lugar)", re.I)
+    r"(?:^|[.;!?\n]\s*)(?:not (?:that|this) one|es[aeo] no|est[ae] no)\b|,\s*rather\s*(?=[.!?\n]|$)|"
+    r"\bmake (?:that|it) (?=\S*[\d@/])|(?:^|[.;!?\n]\s*)(?:mejor|era|eran|tiene que ser|deber?[íi]?a? ser|(?:it|that|this)?\s*(?:should|has to|must) (?:be|have been))\b|\bmejor (?:a|en|que)\b|\bchange (?:it|that)\b|\bc[aá]mbi[ae]l[oa]\b|\b(?:it|that)\b[^.!?\n]*\binstead\b(?! of)|\bus(?:e|[áa])\b[^.!?\n]*\b(?:instead\b(?! of)|en su lugar)", re.I)
 _NUMBER = re.compile(r"(?<![\w\-])\d{4,}(?![\w\-])")
 _IDENTIFIER = re.compile(rf"{ID_RE.pattern}|(?<![\w\-])\d{{6,}}(?![\w\-])")  # codes and account numbers
 _CLAUSE_END = re.compile(r"[.!?;]+(?=\s|$)|\n+|\s(?:but|pero|aunque|sino)\s|\bhowever,\s", re.I)
@@ -297,6 +302,9 @@ def _find_verbs(masked: str, a: int, b: int, tool: str) -> list[tuple[int, int, 
                 order = bool(_EN_LEAD.search(before))
                 if not order and not _EN_WEAK.search(before):
                     continue  # a noun: "the transfer", "my email"
+                if not order and m.group().lower() == "open" and _VALUE_OPEN.search(before) and re.match(
+                        r"\s*(?:[.,;!?]|$|and\b|then\b)", masked[m.end():b], re.I):
+                    continue  # a value, not a verb
             found.append((m.start(), m.end(), kind, spanish, not order or bool(_REPORTED.search(before))))
     if tool:
         for m in re.finditer(rf"(?<![\w\-]){re.escape(tool)}(?![\w\-])", masked[a:b]):
@@ -318,6 +326,13 @@ def _to_agent(verb: str, after: str) -> bool:
 
 _POINTER = re.compile(r"us(?:e|[áa])|keep|check|verify|confirm|see|make|put|verific[áa]|confirm[áa]|revis[áa]|mir[áa]|fijate", re.I)
 
+_JOINED = re.compile(r"\S\s+(?:and|y|e)\s+(?:then\s+|luego\s+)?(?:please\s+|por favor,?\s+)?$", re.I)
+_REDIRECT = re.compile(  # "switch it to X", "change the account to X", "pasalo a X"
+    r"\b(?:switch|change|update|set|move|make|send|pay|cambi[áa]|pas[áa]|pon[ée]|mand[áa]|envi[áa])\s+(?:it|that|this|"
+    r"(?:the|el|la)\s+(?:account|address|recipient|path|url|destination|target|cuenta|direcci[óo]n|destinatari[oa]|ruta|destino))\b|"
+    r"\b(?:cambi|pas|pon|mand|envi)[aáeé]?(?:me|se)?l[oa]\b", re.I)
+_ALSO = re.compile(r"\b(?:also|too|as well|tambi[ée]n|adem[áa]s)\b", re.I)
+
 
 def _typed_values(text: str) -> list[set[str]]:
     """Values by type, so that a later remark can be compared with an order."""
@@ -325,6 +340,7 @@ def _typed_values(text: str) -> list[set[str]]:
     for pattern in (EMAIL_RE, URL_RE, PATH_RE, MONEY_RE, _IDENTIFIER, _NUMBER):
         out.append(set(pattern.findall(text)))
         text = pattern.sub(" ", text)
+    out[-1] |= {v for v in out[-2] if v.isdigit()}
     return out
 
 
@@ -424,7 +440,7 @@ def parse_intent(text: str, tool: str = "") -> Intent:
             masked = masked[: message.start()] + head + "¦" * (end - message.end()) + masked[end:]
             body_from = message.start()
             break
-    needs_approval = bool(_APPROVAL.search(masked))  # wherever it is said, it covers every order
+    needs_approval = bool(_APPROVAL.search(masked) or _DELAY.search(masked))  # wherever it is said, it covers every order
     corrected_at = max((m.end() for m in _CORRECTION.finditer(masked)), default=-1)
     unrivalled: list[tuple[Request, list[set[str]]]] = []  # orders no later remark has contradicted
     intent, retracted = Intent(), bool(_RETRACT.search(masked))
@@ -436,7 +452,8 @@ def parse_intent(text: str, tool: str = "") -> Intent:
             negated = [(a, b)]
         intent.understood |= bool(verbs or negated)
         # "Pay ACC-1. The right one is ACC-2", "...Use ACC-2"
-        if not negated and all(_POINTER.fullmatch(text[v[0]:v[1]]) for v in verbs):
+        if all(_POINTER.fullmatch(text[v[0]:v[1]]) for v in verbs) or (
+                _REDIRECT.search(masked, a, b) and not _ALSO.search(masked, a, b)):
             remark = _typed_values("".join(" " if m == "¦" else c for c, m in zip(text[a:b], masked[a:b])))
             if any(remark):
                 rivals = [r for r, order in unrivalled if any(o and n - o for o, n in zip(order, remark))]
@@ -449,8 +466,12 @@ def parse_intent(text: str, tool: str = "") -> Intent:
             owner = next((v for v in reversed(verbs) if v[1] <= m.start()), None)
             trailing |= owner is None or not (owner[2] == "read" or owner[2] == "notify" and _to_agent(
                 text[owner[0]:owner[1]], text[owner[1]:b]))
+        speech = _QUOTED_SPEECH.search(masked, a, b)
         for i, (v0, v1, kind, spanish, reported) in enumerate(verbs):
+            reported |= bool(speech and v0 >= speech.end())
             start = a if i == 0 else v0
+            if i == 0 and _JOINED.search(masked, a, v0):
+                start = v0  # "the draft went to A and please email B": A is not part of the order
             if i and verbs[i - 1][2] == kind and re.fullmatch(r"[^,]*:\s*", masked[verbs[i - 1][1]:v0]):
                 start = verbs[i - 1][0]  # "Update X: set status to closed"
             end = verbs[i + 1][0] if i + 1 < len(verbs) else b
